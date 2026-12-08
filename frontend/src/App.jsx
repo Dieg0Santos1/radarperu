@@ -95,6 +95,8 @@ export default function App() {
   const [repositionMode, setRepositionMode] = useState(false);
   const [bearing, setBearing] = useState(0);
   const [autoRotateGps, setAutoRotateGps] = useState(true);
+  const [drivingMode, setDrivingMode] = useState(false);
+  const drivingDismissedRef = useRef(false);
   const [reportCoords, setReportCoords] = useState(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -223,6 +225,26 @@ export default function App() {
       setBearing(Math.round(-userPosition.heading));
     }
   }, [autoRotateGps, gpsActive, userPosition]);
+
+  // Activar Modo Conducción automáticamente al superar 10 km/h
+  useEffect(() => {
+    if (!gpsActive) {
+      setDrivingMode(false);
+      drivingDismissedRef.current = false;
+      return;
+    }
+
+    const speedKmh = userPosition?.speedKmh ?? 0;
+    if (speedKmh >= 10 && !drivingMode && !drivingDismissedRef.current) {
+      setDrivingMode(true);
+      setVoiceAlerts(true);
+      setFollowGps(true);
+      setAutoRotateGps(true);
+      setMenuOpen(false);
+      setMobileSheetOpen(false);
+      showToast('Modo Conducción activado automáticamente');
+    }
+  }, [gpsActive, userPosition, drivingMode, showToast]);
 
   const toggleGps = () => {
     if (gpsActive) {
@@ -555,7 +577,7 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${drivingMode ? 'driving-mode' : ''}`}>
       {/* Panel lateral (Desktop) / Bottom Sheet (Android) */}
       <aside className={`control-panel ${mobileSheetOpen ? 'open' : ''}`}>
         <div
@@ -839,7 +861,7 @@ export default function App() {
 
             <button
               type="button"
-              className={`action-btn action-btn-wide ${repositionMode ? 'active' : ''}`}
+              className={`action-btn ${repositionMode ? 'active' : ''}`}
               onClick={() => {
                 setRepositionMode((v) => {
                   const next = !v;
@@ -854,6 +876,24 @@ export default function App() {
             >
               <Move size={18} />
               <span>{repositionMode ? 'Finalizar reubicación' : 'Mover radares'}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`action-btn ${drivingMode ? 'active' : ''}`}
+              onClick={() => {
+                drivingDismissedRef.current = false;
+                setDrivingMode(true);
+                setVoiceAlerts(true);
+                setFollowGps(true);
+                setAutoRotateGps(true);
+                setMenuOpen(false);
+                setMobileSheetOpen(false);
+                showToast('Modo Conducción activado');
+              }}
+            >
+              <Navigation size={18} />
+              <span>Modo conducir</span>
             </button>
           </div>
 
@@ -979,6 +1019,49 @@ export default function App() {
             <MapPinPlus size={22} />
           </button>
         </div>
+
+        {/* Barra inferior de botones grandes para Modo Conducción */}
+        {drivingMode && (
+          <div className="driving-dock">
+            <button
+              type="button"
+              className={`driving-btn ${voiceAlerts ? 'active' : ''}`}
+              onClick={() => setVoiceAlerts((v) => !v)}
+            >
+              {voiceAlerts ? <Volume2 size={24} /> : <VolumeX size={24} />}
+              <span>{voiceAlerts ? 'Voz ON' : 'Voz OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="driving-btn primary"
+              onClick={() => {
+                if (userPosition) {
+                  setReportCoords({ lat: userPosition.lat, lng: userPosition.lng });
+                } else {
+                  setMapPickTarget('report');
+                  showToast('Toca el mapa para reportar');
+                }
+              }}
+            >
+              <MapPinPlus size={24} />
+              <span>Reportar</span>
+            </button>
+
+            <button
+              type="button"
+              className="driving-btn exit"
+              onClick={() => {
+                drivingDismissedRef.current = true;
+                setDrivingMode(false);
+                showToast('Modo Conducción cerrado');
+              }}
+            >
+              <X size={24} />
+              <span>Salir</span>
+            </button>
+          </div>
+        )}
 
         {toast && <div className="toast-banner">{toast}</div>}
       </main>

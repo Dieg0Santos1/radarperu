@@ -1243,3 +1243,88 @@ body,
     bottom: 84px;
   }
 }
+
+/* ============================================================================
+   Modo Conducción: mapa más sencillo, botones grandes, cero distracciones
+   ============================================================================ */
+.app-shell.driving-mode .control-panel,
+.app-shell.driving-mode .floating-controls {
+  display: none;
+}
+
+.app-shell.driving-mode .leaflet-tile-pane {
+  filter: saturate(0.72) contrast(1.06);
+}
+
+.app-shell.driving-mode .hud-speed-cluster {
+  top: auto;
+  bottom: 96px;
+  left: 16px;
+  right: auto;
+}
+
+.app-shell.driving-mode .speed-limit-sign {
+  width: 68px;
+  height: 68px;
+  border-width: 6px;
+}
+
+.app-shell.driving-mode .sign-num {
+  font-size: 1.5rem;
+}
+
+.app-shell.driving-mode .hud-speedometer {
+  min-width: 104px;
+  padding: 12px 18px;
+}
+
+.app-shell.driving-mode .speed-value {
+  font-size: 2.3rem;
+}
+
+.driving-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 900;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  width: min(520px, calc(100% - 24px));
+}
+
+.driving-btn {
+  min-height: 60px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.94);
+  color: var(--text-main);
+  font-size: 0.95rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+}
+
+.driving-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.driving-btn.primary {
+  background: var(--primary);
+  border-color: var(--accent);
+}
+
+.driving-btn.exit {
+  background: rgba(127, 29, 29, 0.92);
+  border-color: #f87171;
+}
+
+.app-shell.driving-mode .toast-banner {
+  bottom: 94px;
+}
