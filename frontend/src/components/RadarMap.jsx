@@ -90,13 +90,13 @@ function createTrafficIcon(category) {
   return L.divIcon({
     className: 'custom-traffic-icon',
     html: `<div class="radar-pin traffic-pin" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-    popupAnchor: [0, -14],
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+    popupAnchor: [0, -12],
   });
 }
 
-function MapController({ center, followGps, routePolyline, bearing, onBearingChange }) {
+function MapController({ center, followGps, routePolyline, bearing, onBearingChange, onZoomChange }) {
   const map = useMap();
 
   useEffect(() => {
@@ -128,11 +128,18 @@ function MapController({ center, followGps, routePolyline, bearing, onBearingCha
         onBearingChange(Math.round(map.getBearing()));
       }
     };
+    const handleZoom = () => {
+      if (onZoomChange) {
+        onZoomChange(map.getZoom());
+      }
+    };
     map.on('rotate', handleRotate);
+    map.on('zoomend', handleZoom);
     return () => {
       map.off('rotate', handleRotate);
+      map.off('zoomend', handleZoom);
     };
-  }, [map, onBearingChange]);
+  }, [map, onBearingChange, onZoomChange]);
 
   return null;
 }
@@ -162,6 +169,7 @@ export default function RadarMap({
   repositionMode,
   bearing,
   onBearingChange,
+  onZoomChange,
   onMapClick,
   showTrafficLayer,
 }) {
@@ -196,6 +204,7 @@ export default function RadarMap({
         routePolyline={route?.polyline}
         bearing={bearing}
         onBearingChange={onBearingChange}
+        onZoomChange={onZoomChange}
       />
       <MapClickHandler onMapClick={onMapClick} />
 

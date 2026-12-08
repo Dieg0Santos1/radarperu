@@ -43,6 +43,7 @@ import {
   findClosestStepIndex,
   findNearestRadar,
   formatDistance,
+  haversineMeters,
   searchPlacesPeru,
 } from './services/navigation';
 import {
@@ -98,6 +99,7 @@ export default function App() {
   const [repositionMode, setRepositionMode] = useState(false);
   const [bearing, setBearing] = useState(0);
   const [autoRotateGps, setAutoRotateGps] = useState(true);
+  const [mapZoom, setMapZoom] = useState(13);
   const [drivingMode, setDrivingMode] = useState(false);
   const drivingDismissedRef = useRef(false);
   const [reportCoords, setReportCoords] = useState(null);
@@ -147,6 +149,43 @@ export default function App() {
       showToast('Ubicación compartida cargada en el mapa');
     }
   }, [showToast]);
+
+  // Mostrar incidentes de tráfico solo cerca de la ruta, del GPS o con zoom cercano
+  const visibleTrafficIncidents = useMemo(() => {
+    if (!showTrafficLayer || !trafficIncidents.length) return [];
+
+    // 1. Si hay una ruta activa, mostrar solo incidentes a <= 400m de la ruta
+    if (route?.polyline?.length) {
+      const sampleStep = Math.max(1, Math.floor(route.polyline.length / 80));
+      return trafficIncidents.filter((inc) => {
+        const lat = Number(inc.latitude);
+        const lng = Number(inc.longitude);
+        for (let i = 0; i < route.polyline.length; i += sampleStep) {
+          const [pLat, pLng] = route.polyline[i];
+          if (haversineMeters(lat, lng, pLat, pLng) <= 400) {
+            return true;
+          }
+        }
+        return false;
+      });
+    }
+
+    // 2. Si el GPS está activo, mostrar incidentes a <= 2.5 km del conductor
+    if (gpsActive && userPosition) {
+      return trafficIncidents.filter(
+        (inc) =>
+          haversineMeters(
+            userPosition.lat,
+            userPosition.lng,
+            Number(inc.latitude),
+            Number(inc.longitude)
+          ) <= 2500
+      );
+    }
+
+    // 3. Sin ruta ni GPS: mostrar siempre reportes comunitarios; TomTom solo al acercar (zoom >= 15)
+    return trafficIncidents.filter((inc) => inc.source !== 'tomtom' || mapZoom >= 15);
+  }, [showTrafficLayer, trafficIncidents, route, gpsActive, userPosition, mapZoom]);
 
   // Alerta inteligente de proximidad (< 500 m) y límite de velocidad de la vía
   const nearestRadar = useMemo(
@@ -957,7 +996,7 @@ export default function App() {
           userPosition={userPosition}
           followGps={followGps}
           radars={radars}
-          trafficIncidents={trafficIncidents}
+          trafficIncidents={visibleTrafficIncidents}
           route={route}
           origin={origin && origin.label !== 'Mi ubicación GPS' ? origin : null}
           destination={destination}
@@ -968,6 +1007,7 @@ export default function App() {
           repositionMode={repositionMode}
           bearing={bearing}
           onBearingChange={setBearing}
+          onZoomChange={setMapZoom}
           onMapClick={handleMapClick}
           showTrafficLayer={showTrafficLayer}
         />

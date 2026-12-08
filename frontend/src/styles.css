@@ -672,6 +672,14 @@ body,
   font-size: 16px;
 }
 
+.traffic-pin {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  border-width: 1.5px;
+  opacity: 0.92;
+}
+
 .radar-pin-draggable {
   cursor: grab;
   border: 2px dashed #fde047;
