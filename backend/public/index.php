@@ -66,6 +66,10 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $radarController->store();
 } elseif (preg_match('#^/api/radars/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {
     $radarController->confirm((int) $matches[1]);
+} elseif (preg_match('#^/api/radars/(\d+)/report-removed$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $radarController->reportRemoved((int) $matches[1]);
+} elseif (preg_match('#^/api/radars/(\d+)/photo$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $radarController->uploadPhoto((int) $matches[1]);
 } elseif (preg_match('#^/api/radars/(\d+)$#', $uriPath, $matches) === 1 && $method === 'PATCH') {
     $radarController->updateLocation((int) $matches[1]);
 } elseif (preg_match('#^/api/radars/(\d+)$#', $uriPath, $matches) === 1 && $method === 'DELETE') {

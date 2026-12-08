@@ -30,6 +30,7 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
   // Compartidos
   const [roadName, setRoadName] = useState('');
   const [description, setDescription] = useState('');
+  const [photoFile, setPhotoFile] = useState(null);
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e) => {
@@ -38,16 +39,19 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
     try {
       if (mode === 'radar') {
         if (!title.trim()) return;
-        await onSubmitRadar({
-          title: title.trim(),
-          type,
-          latitude: coords.lat,
-          longitude: coords.lng,
-          speed_limit_kmh: speedLimit ? Number(speedLimit) : null,
-          department,
-          road_name: roadName.trim(),
-          description: description.trim(),
-        });
+        await onSubmitRadar(
+          {
+            title: title.trim(),
+            type,
+            latitude: coords.lat,
+            longitude: coords.lng,
+            speed_limit_kmh: speedLimit ? Number(speedLimit) : null,
+            department,
+            road_name: roadName.trim(),
+            description: description.trim(),
+          },
+          photoFile
+        );
       } else {
         await onSubmitTraffic({
           category,
@@ -211,6 +215,15 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
                   placeholder="Sentido de la vía, horario habitual..."
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
+                />
+              </label>
+
+              <label>
+                Fotografía (opcional, JPG/PNG/WEBP)
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
                 />
               </label>
             </>

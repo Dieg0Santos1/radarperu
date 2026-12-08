@@ -22,6 +22,27 @@ const RADAR_META = {
   hazard: { label: 'Peligro vial', color: '#a855f7', badge: '⚠️' },
 };
 
+const VERIFICATION_META = {
+  verified: { label: '✅ Verificada', className: 'badge-verified' },
+  pending: { label: '⏳ Pendiente', className: 'badge-pending' },
+  removed: { label: '🚫 Retirada', className: 'badge-removed' },
+};
+
+function formatLastSeen(dateStr) {
+  if (!dateStr) return 'Sin registro';
+  try {
+    return new Intl.DateTimeFormat('es-PE', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(dateStr.replace(' ', 'T')));
+  } catch {
+    return dateStr;
+  }
+}
+
 function createRadarIcon(type, draggable = false) {
   const meta = RADAR_META[type] || RADAR_META.speed_camera;
   return L.divIcon({
@@ -135,6 +156,8 @@ export default function RadarMap({
   origin,
   destination,
   onConfirmRadar,
+  onReportRemovedRadar,
+  onUploadRadarPhoto,
   onMoveRadar,
   repositionMode,
   bearing,
@@ -225,6 +248,7 @@ export default function RadarMap({
       {/* Radares y controles */}
       {radars.map((radar) => {
         const meta = RADAR_META[radar.type] || RADAR_META.speed_camera;
+        const vMeta = VERIFICATION_META[radar.verification_status] || VERIFICATION_META.pending;
         return (
           <Marker
             key={radar.id}
@@ -244,23 +268,57 @@ export default function RadarMap({
           >
             <Popup>
               <div className="radar-popup">
-                <span className="popup-tag" style={{ background: meta.color }}>
-                  {meta.label}
-                </span>
+                <div className="popup-badges">
+                  <span className="popup-tag" style={{ background: meta.color }}>
+                    {meta.label}
+                  </span>
+                  <span className={`popup-verify ${vMeta.className}`}>{vMeta.label}</span>
+                </div>
                 <h4>{radar.title}</h4>
                 {radar.road_name && <p className="popup-road">{radar.road_name}</p>}
                 {radar.speed_limit_kmh && (
                   <p className="popup-limit">Límite: {radar.speed_limit_kmh} km/h</p>
                 )}
                 {radar.description && <p className="popup-desc">{radar.description}</p>}
+
+                <div className="popup-reliability">
+                  <span>🕒 Último avistamiento: {formatLastSeen(radar.last_seen_at || radar.created_at)}</span>
+                  <span>👍 {radar.confirmations ?? 1} usuarios la confirmaron</span>
+                </div>
+
+                {radar.photo_url && (
+                  <a href={radar.photo_url} target="_blank" rel="noreferrer" className="popup-photo-link">
+                    <img src={radar.photo_url} alt={radar.title} className="popup-photo" />
+                  </a>
+                )}
+
                 <div className="popup-actions">
-                  <span>👍 {radar.confirmations ?? 1}</span>
                   <button
                     type="button"
                     className="btn-confirm-popup"
                     onClick={() => onConfirmRadar(radar.id)}
                   >
                     Confirmar
+                  </button>
+                  <label className="btn-photo-popup">
+                    📷 Foto
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      hidden
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) onUploadRadarPhoto(radar.id, file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-removed-popup"
+                    onClick={() => onReportRemovedRadar(radar.id)}
+                  >
+                    Retirada
                   </button>
                 </div>
               </div>

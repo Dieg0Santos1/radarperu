@@ -33,8 +33,10 @@ import {
   fetchRadars,
   fetchTrafficIncidents,
   fetchTrafficStatus,
+  reportRemovedRadar,
   saveRoute,
   updateRadarLocation,
+  uploadRadarPhoto,
 } from './services/api';
 import {
   fetchDrivingRoute,
@@ -546,9 +548,12 @@ export default function App() {
     }
   };
 
-  const handleCreateRadar = async (payload) => {
+  const handleCreateRadar = async (payload, photoFile) => {
     try {
-      await createRadar(payload);
+      const created = await createRadar(payload);
+      if (photoFile && created?.id) {
+        await uploadRadarPhoto(created.id, photoFile).catch(() => {});
+      }
       await loadData();
       showToast('Radar guardado en la base de datos');
     } catch (err) {
@@ -570,9 +575,29 @@ export default function App() {
     try {
       await confirmRadar(id);
       await loadData();
-      showToast('Confirmación registrada');
+      showToast('Confirmación y avistamiento registrados');
     } catch {
       showToast('Backend desconectado: no se pudo confirmar');
+    }
+  };
+
+  const handleReportRemovedRadar = async (id) => {
+    try {
+      await reportRemovedRadar(id);
+      await loadData();
+      showToast('Reporte de cámara retirada registrado');
+    } catch {
+      showToast('No se pudo reportar el estado');
+    }
+  };
+
+  const handleUploadRadarPhoto = async (id, file) => {
+    try {
+      await uploadRadarPhoto(id, file);
+      await loadData();
+      showToast('Fotografía subida correctamente');
+    } catch (err) {
+      showToast(`Error al subir foto: ${err.message}`);
     }
   };
 
@@ -937,6 +962,8 @@ export default function App() {
           origin={origin && origin.label !== 'Mi ubicación GPS' ? origin : null}
           destination={destination}
           onConfirmRadar={handleConfirmRadar}
+          onReportRemovedRadar={handleReportRemovedRadar}
+          onUploadRadarPhoto={handleUploadRadarPhoto}
           onMoveRadar={handleMoveRadar}
           repositionMode={repositionMode}
           bearing={bearing}

@@ -31,7 +31,7 @@ final class RadarController
         $department = $_GET['department'] ?? null;
         $bbox = $_GET['bbox'] ?? null;
 
-        $sql = 'SELECT id, title, type, latitude, longitude, speed_limit_kmh, direction_deg, department, road_name, description, status, confirmations, reports_against, created_at
+        $sql = 'SELECT id, title, type, latitude, longitude, speed_limit_kmh, direction_deg, department, road_name, description, photo_url, status, verification_status, confirmations, reports_against, last_seen_at, created_at
                 FROM radars
                 WHERE status = "active"';
         $params = [];
@@ -94,8 +94,8 @@ final class RadarController
             : null;
 
         $stmt = $this->db->prepare(
-            'INSERT INTO radars (title, type, latitude, longitude, speed_limit_kmh, direction_deg, department, road_name, description, status)
-             VALUES (:title, :type, :lat, :lng, :speed_limit, :direction, :department, :road_name, :description, "active")'
+            'INSERT INTO radars (title, type, latitude, longitude, speed_limit_kmh, direction_deg, department, road_name, description, status, verification_status, last_seen_at)
+             VALUES (:title, :type, :lat, :lng, :speed_limit, :direction, :department, :road_name, :description, "active", "pending", NOW())'
         );
 
         $stmt->execute([
@@ -123,14 +123,101 @@ final class RadarController
 
     public function confirm(int $id): void
     {
-        $stmt = $this->db->prepare('UPDATE radars SET confirmations = confirmations + 1 WHERE id = :id AND status = "active"');
+        $stmt = $this->db->prepare(
+            'UPDATE radars
+             SET confirmations = confirmations + 1,
+                 last_seen_at = NOW(),
+                 verification_status = CASE
+                     WHEN confirmations + 1 >= 3 AND verification_status = "pending" THEN "verified"
+                     ELSE verification_status
+                 END
+             WHERE id = :id AND status = "active"'
+        );
         $stmt->execute([':id' => $id]);
 
         if ($stmt->rowCount() === 0) {
             Http::error('Radar no encontrado.', 404);
         }
 
-        Http::json(['ok' => true, 'message' => 'Confirmación registrada.']);
+        Http::json(['ok' => true, 'message' => 'Confirmación y avistamiento registrados.']);
+    }
+
+    public function reportRemoved(int $id): void
+    {
+        $stmt = $this->db->prepare(
+            'UPDATE radars
+             SET reports_against = reports_against + 1,
+                 verification_status = CASE
+                     WHEN reports_against + 1 >= 3 THEN "removed"
+                     ELSE verification_status
+                 END
+             WHERE id = :id AND status = "active"'
+        );
+        $stmt->execute([':id' => $id]);
+
+        if ($stmt->rowCount() === 0) {
+            Http::error('Radar no encontrado.', 404);
+        }
+
+        Http::json(['ok' => true, 'message' => 'Reporte de cámara retirada registrado.']);
+    }
+
+    public function uploadPhoto(int $id): void
+    {
+        if (!isset($_FILES['photo']) || !is_array($_FILES['photo']) || ($_FILES['photo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            Http::error('No se recibió una fotografía válida.', 422);
+        }
+
+        $file = $_FILES['photo'];
+        if (($file['size'] ?? 0) > 4 * 1024 * 1024) {
+            Http::error('La fotografía no debe superar los 4 MB.', 422);
+        }
+
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        $mime = $finfo ? finfo_file($finfo, (string) $file['tmp_name']) : '';
+        if ($finfo) {
+            finfo_close($finfo);
+        }
+
+        $extMap = [
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+        ];
+        if (!isset($extMap[$mime])) {
+            Http::error('Formato no permitido. Usa JPG, PNG o WEBP.', 422);
+        }
+
+        $docRoot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
+        $basePublic = $docRoot !== '' && is_dir($docRoot)
+            ? $docRoot
+            : dirname(__DIR__, 2) . '/public';
+        $uploadDir = $basePublic . '/uploads/radars';
+
+        if (!is_dir($uploadDir) && !mkdir($uploadDir, 0755, true) && !is_dir($uploadDir)) {
+            Http::error('No se pudo crear la carpeta de fotografías.', 500);
+        }
+
+        $filename = sprintf('radar_%d_%d.%s', $id, time(), $extMap[$mime]);
+        $targetPath = $uploadDir . '/' . $filename;
+        if (!move_uploaded_file((string) $file['tmp_name'], $targetPath)) {
+            Http::error('No se pudo guardar la fotografía en el servidor.', 500);
+        }
+
+        $publicUrl = '/uploads/radars/' . $filename;
+        $stmt = $this->db->prepare(
+            'UPDATE radars SET photo_url = :photo_url, last_seen_at = NOW() WHERE id = :id AND status = "active"'
+        );
+        $stmt->execute([
+            ':photo_url' => $publicUrl,
+            ':id' => $id,
+        ]);
+
+        Http::json([
+            'ok' => true,
+            'message' => 'Fotografía subida correctamente.',
+            'photo_url' => $publicUrl,
+        ]);
     }
 
     public function updateLocation(int $id): void

@@ -97,6 +97,26 @@ export async function confirmRadar(id) {
   return request(`/radars/${id}/confirm`, { method: 'POST' });
 }
 
+export async function reportRemovedRadar(id) {
+  return request(`/radars/${id}/report-removed`, { method: 'POST' });
+}
+
+export async function uploadRadarPhoto(id, file) {
+  const formData = new FormData();
+  formData.append('photo', file);
+
+  const response = await fetch(`${API_BASE}/radars/${id}/photo`, {
+    method: 'POST',
+    body: formData,
+  });
+
+  const data = await response.json();
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `Error HTTP ${response.status}`);
+  }
+  return data;
+}
+
 export async function updateRadarLocation(id, latitude, longitude) {
   return request(`/radars/${id}`, {
     method: 'PATCH',
