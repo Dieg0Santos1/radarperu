@@ -10,16 +10,19 @@ import {
   LocateFixed,
   MapPin,
   MapPinPlus,
+  Menu,
   Move,
   Navigation,
   Search,
   ShieldAlert,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import RadarMap from './components/RadarMap';
 import NavigationHud from './components/NavigationHud';
 import ReportModal from './components/ReportModal';
+import UserMenuDropdown from './components/UserMenuDropdown';
 import {
   confirmRadar,
   createRadar,
@@ -36,6 +39,13 @@ import {
   formatDistance,
   searchPlacesPeru,
 } from './services/navigation';
+import {
+  addVisitToTimeline,
+  clearVisitTimeline,
+  loadSavedPlaces,
+  loadVisitTimeline,
+  persistSavedPlaces,
+} from './services/placesStorage';
 
 const LIMA_CENTER = { lat: -12.046374, lng: -77.042793, label: 'Centro de Lima' };
 
@@ -81,6 +91,10 @@ export default function App() {
   const [repositionMode, setRepositionMode] = useState(false);
   const [reportCoords, setReportCoords] = useState(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [savedPlaces, setSavedPlaces] = useState(() => loadSavedPlaces());
+  const [timeline, setTimeline] = useState(() => loadVisitTimeline());
+  const [pickingPlaceId, setPickingPlaceId] = useState(null);
   const [toast, setToast] = useState('');
 
   const showToast = useCallback((msg) => {
@@ -103,6 +117,23 @@ export default function App() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Detectar si abrieron un enlace de ubicación compartida (?lat=...&lng=...)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const lat = parseFloat(params.get('lat'));
+    const lng = parseFloat(params.get('lng'));
+    if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+      const shared = {
+        lat,
+        lng,
+        label: `Ubicación compartida (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+      };
+      setDestination(shared);
+      setDestQuery(shared.label);
+      showToast('Ubicación compartida cargada en el mapa');
+    }
+  }, [showToast]);
 
   // Alerta de voz/vibración al acercarse a un radar (< 500 m)
   const nearestRadar = useMemo(
@@ -213,6 +244,7 @@ export default function App() {
         setActiveStepIdx(0);
         setFollowGps(false);
         setMobileSheetOpen(false);
+        setTimeline(addVisitToTimeline({ label: end.label || 'Destino', lat: end.lat, lng: end.lng }));
         showToast(`Ruta lista: ${computed.distanceKm} km (${computed.durationMin} min)`);
 
         saveRoute({
@@ -322,6 +354,115 @@ export default function App() {
       setDestResults([]);
       setMapPickTarget(null);
       calculateRoute(origin || userPosition || LIMA_CENTER, picked);
+      return;
+    }
+
+    if (mapPickTarget === 'saved_place' && pickingPlaceId) {
+      const updated = savedPlaces.map((p) =>
+        p.id === pickingPlaceId
+          ? {
+              ...p,
+              lat: coords.lat,
+              lng: coords.lng,
+              label: `${p.name} (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`,
+            }
+          : p
+      );
+      setSavedPlaces(updated);
+      persistSavedPlaces(updated);
+      setPickingPlaceId(null);
+      setMapPickTarget(null);
+      setMenuOpen(true);
+      showToast('Sitio guardado correctamente');
+    }
+  };
+
+  const handleNavigateToSavedPlace = (place) => {
+    const target = {
+      lat: Number(place.lat),
+      lng: Number(place.lng),
+      label: place.name || place.label,
+    };
+    setDestination(target);
+    setDestQuery(target.label);
+    setMenuOpen(false);
+    calculateRoute(origin || userPosition || LIMA_CENTER, target);
+  };
+
+  const handleSavePlaceHere = (placeId) => {
+    const coords = userPosition || origin || LIMA_CENTER;
+    const updated = savedPlaces.map((p) =>
+      p.id === placeId
+        ? { ...p, lat: coords.lat, lng: coords.lng, label: p.name }
+        : p
+    );
+    setSavedPlaces(updated);
+    persistSavedPlaces(updated);
+    showToast('Ubicación actual guardada en el sitio');
+  };
+
+  const handleAddCustomPlace = (name) => {
+    const newId = `place-${Date.now()}`;
+    const coords = userPosition || destination || null;
+    const newPlace = {
+      id: newId,
+      tag: 'custom',
+      name,
+      label: name,
+      lat: coords ? coords.lat : null,
+      lng: coords ? coords.lng : null,
+    };
+    const updated = [...savedPlaces, newPlace];
+    setSavedPlaces(updated);
+    persistSavedPlaces(updated);
+    if (!coords) {
+      setPickingPlaceId(newId);
+      setMapPickTarget('saved_place');
+      setMenuOpen(false);
+      setMobileSheetOpen(false);
+      showToast(`Toca el mapa para ubicar "${name}"`);
+    } else {
+      showToast(`Sitio "${name}" guardado`);
+    }
+  };
+
+  const handleDeletePlace = (placeId) => {
+    const updated = savedPlaces.filter((p) => p.id !== placeId);
+    setSavedPlaces(updated);
+    persistSavedPlaces(updated);
+    showToast('Sitio eliminado');
+  };
+
+  const handleRecordVisitHere = () => {
+    const coords = userPosition || destination || origin || LIMA_CENTER;
+    const next = addVisitToTimeline({
+      label: coords.label || `Visita (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`,
+      lat: coords.lat,
+      lng: coords.lng,
+    });
+    setTimeline(next);
+    showToast('Visita registrada en tu cronología');
+  };
+
+  const handleShareLocation = async (shareUrl, copyOnly) => {
+    if (!copyOnly && navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Mi ubicación en Radar Perú',
+          text: 'Te comparto mi ubicación actual en Radar Perú:',
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // Si cancela o no soporta, cae a copiar al portapapeles
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('Enlace de ubicación copiado al portapapeles');
+    } catch {
+      showToast('Copia el enlace manualmente de la caja');
     }
   };
 
@@ -382,10 +523,46 @@ export default function App() {
               <h1>Radar Perú</h1>
               <p>OpenStreetMap • GPS • Tráfico</p>
             </div>
-            <span className={`status-pill ${offlineMode ? 'warn' : 'ok'}`}>
-              {offlineMode ? 'Modo local' : 'MySQL OK'}
-            </span>
+            <div className="header-right-actions">
+              <span className={`status-pill ${offlineMode ? 'warn' : 'ok'}`}>
+                {offlineMode ? 'Modo local' : 'MySQL OK'}
+              </span>
+              <button
+                type="button"
+                className={`menu-toggle-btn ${menuOpen ? 'active' : ''}`}
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-label="Abrir menú de sitios, cronología y compartir"
+                title="Sitios guardados, cronología y compartir"
+              >
+                {menuOpen ? <X size={18} /> : <Menu size={18} />}
+              </button>
+            </div>
           </header>
+
+          {menuOpen && (
+            <UserMenuDropdown
+              savedPlaces={savedPlaces}
+              timeline={timeline}
+              currentCoords={userPosition || origin || LIMA_CENTER}
+              onNavigateToPlace={handleNavigateToSavedPlace}
+              onPickPlaceOnMap={(placeId) => {
+                setPickingPlaceId(placeId);
+                setMapPickTarget('saved_place');
+                setMenuOpen(false);
+                setMobileSheetOpen(false);
+                showToast('Toca el mapa para fijar este sitio');
+              }}
+              onSavePlaceHere={handleSavePlaceHere}
+              onAddCustomPlace={handleAddCustomPlace}
+              onDeletePlace={handleDeletePlace}
+              onRecordVisitHere={handleRecordVisitHere}
+              onClearTimeline={() => {
+                setTimeline(clearVisitTimeline());
+                showToast('Cronología limpiada');
+              }}
+              onShareLocation={handleShareLocation}
+            />
+          )}
 
           {/* Planificador: Punto de salida (A) y Punto de llegada (B) */}
           <div className="route-planner-box">
