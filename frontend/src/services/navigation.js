@@ -61,6 +61,8 @@ export async function fetchDrivingRoute(origin, destination) {
   const polyline = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
   const steps = (route.legs?.[0]?.steps || []).map((step) => ({
     instruction: formatManeuver(step.maneuver, step.name),
+    maneuverType: step.maneuver?.type || 'continue',
+    modifier: step.maneuver?.modifier || '',
     distanceMeters: Math.round(step.distance),
     durationSeconds: Math.round(step.duration),
     location: [step.maneuver.location[1], step.maneuver.location[0]],
@@ -74,17 +76,49 @@ export async function fetchDrivingRoute(origin, destination) {
   };
 }
 
+export function formatDistance(meters) {
+  if (meters >= 1000) {
+    return `${(meters / 1000).toFixed(1)} km`;
+  }
+  return `${Math.max(10, Math.round(meters))} m`;
+}
+
 function formatManeuver(maneuver, roadName) {
-  const street = roadName ? ` hacia ${roadName}` : '';
+  const street = roadName ? ` por ${roadName}` : '';
   const type = maneuver?.type || 'continue';
   const modifier = maneuver?.modifier || '';
 
   if (type === 'depart') return `Inicia el recorrido${street}`;
   if (type === 'arrive') return 'Has llegado a tu destino';
+  if (type === 'roundabout' || type === 'rotary') {
+    const exit = maneuver?.exit ? ` (salida ${maneuver.exit})` : '';
+    return `En el óvalo, toma la salida${exit}${street}`;
+  }
+  if (modifier === 'slight left') return `Mantente a la izquierda${street}`;
+  if (modifier === 'slight right') return `Mantente a la derecha${street}`;
   if (modifier.includes('left')) return `Gira a la izquierda${street}`;
   if (modifier.includes('right')) return `Gira a la derecha${street}`;
   if (modifier === 'uturn') return `Realiza un giro en U${street}`;
   return `Continúa recto${street}`;
+}
+
+export function findClosestStepIndex(position, steps) {
+  if (!position || !steps?.length) return 0;
+  let bestIdx = 0;
+  let minDist = Infinity;
+  for (let i = 0; i < steps.length; i += 1) {
+    const [lat, lng] = steps[i].location;
+    const d = haversineMeters(position.lat, position.lng, lat, lng);
+    if (d < minDist) {
+      minDist = d;
+      bestIdx = i;
+    }
+  }
+  // Si ya pasó muy cerca del punto actual (< 35m), apunta al siguiente paso
+  if (minDist < 35 && bestIdx + 1 < steps.length) {
+    return bestIdx + 1;
+  }
+  return bestIdx;
 }
 
 export function findNearestRadar(position, radars) {

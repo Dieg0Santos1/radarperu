@@ -38,6 +38,13 @@ const userGpsIcon = L.divIcon({
   iconAnchor: [12, 12],
 });
 
+const originIcon = L.divIcon({
+  className: 'custom-origin-icon',
+  html: `<div class="origin-pin">A</div>`,
+  iconSize: [30, 30],
+  iconAnchor: [15, 15],
+});
+
 const destinationIcon = L.divIcon({
   className: 'custom-dest-icon',
   html: `<div class="dest-pin">🏁</div>`,
@@ -81,6 +88,7 @@ export default function RadarMap({
   radars,
   trafficIncidents,
   route,
+  origin,
   destination,
   onConfirmRadar,
   onMoveRadar,
@@ -133,11 +141,21 @@ export default function RadarMap({
         </>
       )}
 
-      {/* Destino y ruta OSRM */}
+      {/* Origen, Destino y ruta OSRM */}
+      {origin && (
+        <Marker position={[origin.lat, origin.lng]} icon={originIcon}>
+          <Popup>
+            <strong>Punto de salida</strong>
+            <br />
+            {origin.label}
+          </Popup>
+        </Marker>
+      )}
+
       {destination && (
         <Marker position={[destination.lat, destination.lng]} icon={destinationIcon}>
           <Popup>
-            <strong>Destino</strong>
+            <strong>Punto de llegada</strong>
             <br />
             {destination.label}
           </Popup>

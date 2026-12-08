@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   ChevronDown,
   ChevronUp,
+  CornerUpLeft,
+  CornerUpRight,
+  Flag,
   Layers,
   LocateFixed,
+  MapPin,
   MapPinPlus,
   Move,
   Navigation,
@@ -26,11 +31,20 @@ import {
 } from './services/api';
 import {
   fetchDrivingRoute,
+  findClosestStepIndex,
   findNearestRadar,
+  formatDistance,
   searchPlacesPeru,
 } from './services/navigation';
 
-const LIMA_CENTER = { lat: -12.046374, lng: -77.042793 };
+const LIMA_CENTER = { lat: -12.046374, lng: -77.042793, label: 'Centro de Lima' };
+
+function getStepIcon(step) {
+  if (step.maneuverType === 'arrive') return <Flag size={15} />;
+  if (step.modifier?.includes('left')) return <CornerUpLeft size={15} />;
+  if (step.modifier?.includes('right')) return <CornerUpRight size={15} />;
+  return <Navigation size={15} />;
+}
 
 export default function App() {
   const [radars, setRadars] = useState([]);
@@ -48,15 +62,22 @@ export default function App() {
   const watchIdRef = useRef(null);
   const lastWarnedRadarRef = useRef(null);
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
-  const [searching, setSearching] = useState(false);
+  // Planificador: punto de salida (origen) y punto de llegada (destino)
+  const [originQuery, setOriginQuery] = useState('');
+  const [originResults, setOriginResults] = useState([]);
+  const [origin, setOrigin] = useState(null);
 
+  const [destQuery, setDestQuery] = useState('');
+  const [destResults, setDestResults] = useState([]);
   const [destination, setDestination] = useState(null);
+
+  const [searchingTarget, setSearchingTarget] = useState(null);
+  const [mapPickTarget, setMapPickTarget] = useState(null);
+
   const [route, setRoute] = useState(null);
+  const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [routeError, setRouteError] = useState('');
 
-  const [reportMode, setReportMode] = useState(false);
   const [repositionMode, setRepositionMode] = useState(false);
   const [reportCoords, setReportCoords] = useState(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
@@ -110,6 +131,13 @@ export default function App() {
     }
   }, [nearestRadar, voiceAlerts]);
 
+  // Avance automático de indicaciones cuando el GPS está activo
+  useEffect(() => {
+    if (gpsActive && userPosition && route?.steps?.length) {
+      setActiveStepIdx(findClosestStepIndex(userPosition, route.steps));
+    }
+  }, [gpsActive, userPosition, route]);
+
   const toggleGps = () => {
     if (gpsActive) {
       if (watchIdRef.current !== null) {
@@ -132,13 +160,19 @@ export default function App() {
       (pos) => {
         const speedMs = pos.coords.speed;
         const speedKmh = speedMs && speedMs > 0 ? Math.round(speedMs * 3.6) : 0;
-        setUserPosition({
+        const coords = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           accuracy: pos.coords.accuracy,
           heading: pos.coords.heading,
           speedKmh,
-        });
+          label: 'Mi ubicación GPS',
+        };
+        setUserPosition(coords);
+        if (!origin) {
+          setOrigin(coords);
+          setOriginQuery('Mi ubicación GPS');
+        }
       },
       (err) => {
         setGpsActive(false);
@@ -160,56 +194,134 @@ export default function App() {
     };
   }, []);
 
-  const handleSearch = async (e) => {
+  const calculateRoute = useCallback(
+    async (customOrigin, customDest) => {
+      const start = customOrigin || origin || userPosition || LIMA_CENTER;
+      const end = customDest || destination;
+      if (!end) {
+        setRouteError('Selecciona un punto de llegada para trazar la ruta.');
+        return;
+      }
+
+      setRouteError('');
+      try {
+        const computed = await fetchDrivingRoute(start, end);
+        setOrigin(start);
+        if (!originQuery) setOriginQuery(start.label || 'Punto de salida');
+        setDestination(end);
+        setRoute(computed);
+        setActiveStepIdx(0);
+        setFollowGps(false);
+        setMobileSheetOpen(false);
+        showToast(`Ruta lista: ${computed.distanceKm} km (${computed.durationMin} min)`);
+
+        saveRoute({
+          origin_label: start.label || 'Punto de salida',
+          origin_lat: start.lat,
+          origin_lng: start.lng,
+          dest_label: end.label || 'Punto de llegada',
+          dest_lat: end.lat,
+          dest_lng: end.lng,
+          distance_km: computed.distanceKm,
+          duration_min: computed.durationMin,
+        }).catch(() => {});
+      } catch (err) {
+        setRouteError(err.message);
+      }
+    },
+    [origin, destination, userPosition, originQuery, showToast]
+  );
+
+  const handleSearchPlace = async (target, e) => {
     e.preventDefault();
-    if (searchQuery.trim().length < 3) return;
-    setSearching(true);
+    const query = target === 'origin' ? originQuery : destQuery;
+    if (query.trim().length < 3) return;
+
+    setSearchingTarget(target);
     setRouteError('');
     try {
-      const places = await searchPlacesPeru(searchQuery);
-      setSearchResults(places);
+      const places = await searchPlacesPeru(query);
+      if (target === 'origin') {
+        setOriginResults(places);
+      } else {
+        setDestResults(places);
+      }
       if (!places.length) {
         showToast('No se encontraron direcciones en Perú');
       }
     } catch (err) {
       setRouteError(err.message);
     } finally {
-      setSearching(false);
+      setSearchingTarget(null);
     }
   };
 
-  const handleSelectDestination = async (place) => {
+  const handleSelectOrigin = (place) => {
+    setOrigin(place);
+    setOriginQuery(place.label);
+    setOriginResults([]);
+    if (destination) {
+      calculateRoute(place, destination);
+    }
+  };
+
+  const handleSelectDestination = (place) => {
     setDestination(place);
-    setSearchResults([]);
-    setRouteError('');
+    setDestQuery(place.label);
+    setDestResults([]);
+    calculateRoute(origin || userPosition || LIMA_CENTER, place);
+  };
 
-    const origin = userPosition || LIMA_CENTER;
-    try {
-      const computed = await fetchDrivingRoute(origin, place);
-      setRoute(computed);
-      setFollowGps(false);
-      setMobileSheetOpen(false);
-      showToast(`Ruta lista: ${computed.distanceKm} km (${computed.durationMin} min)`);
+  const handleSwapPoints = () => {
+    if (!origin && !destination) return;
+    const prevOrigin = origin;
+    const prevDest = destination;
+    const prevOriginQ = originQuery;
+    const prevDestQ = destQuery;
 
-      saveRoute({
-        origin_label: userPosition ? 'Mi ubicación GPS' : 'Centro de Lima',
-        origin_lat: origin.lat,
-        origin_lng: origin.lng,
-        dest_label: place.label,
-        dest_lat: place.lat,
-        dest_lng: place.lng,
-        distance_km: computed.distanceKm,
-        duration_min: computed.durationMin,
-      }).catch(() => {});
-    } catch (err) {
-      setRouteError(err.message);
+    setOrigin(prevDest);
+    setDestination(prevOrigin);
+    setOriginQuery(prevDestQ);
+    setDestQuery(prevOriginQ);
+
+    if (prevDest && prevOrigin) {
+      calculateRoute(prevDest, prevOrigin);
     }
   };
 
   const handleMapClick = (coords) => {
-    if (reportMode) {
+    if (mapPickTarget === 'report') {
       setReportCoords(coords);
-      setReportMode(false);
+      setMapPickTarget(null);
+      return;
+    }
+
+    if (mapPickTarget === 'origin') {
+      const picked = {
+        lat: coords.lat,
+        lng: coords.lng,
+        label: `Salida (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`,
+      };
+      setOrigin(picked);
+      setOriginQuery(picked.label);
+      setOriginResults([]);
+      setMapPickTarget(null);
+      showToast('Punto de salida fijado en el mapa');
+      if (destination) calculateRoute(picked, destination);
+      return;
+    }
+
+    if (mapPickTarget === 'dest') {
+      const picked = {
+        lat: coords.lat,
+        lng: coords.lng,
+        label: `Llegada (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`,
+      };
+      setDestination(picked);
+      setDestQuery(picked.label);
+      setDestResults([]);
+      setMapPickTarget(null);
+      calculateRoute(origin || userPosition || LIMA_CENTER, picked);
     }
   };
 
@@ -275,32 +387,158 @@ export default function App() {
             </span>
           </header>
 
-          {/* Buscador de destino en Perú */}
-          <form onSubmit={handleSearch} className="search-box">
-            <input
-              type="text"
-              placeholder="Buscar destino en Perú (ej. Miraflores)..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <button type="submit" disabled={searching} aria-label="Buscar">
-              <Search size={18} />
-            </button>
-          </form>
+          {/* Planificador: Punto de salida (A) y Punto de llegada (B) */}
+          <div className="route-planner-box">
+            <div className="planner-header">
+              <span>Planificar ruta</span>
+              <button
+                type="button"
+                className="mini-btn"
+                onClick={handleSwapPoints}
+                title="Intercambiar salida y llegada"
+              >
+                <ArrowUpDown size={14} />
+                <span>Invertir</span>
+              </button>
+            </div>
+
+            {/* Punto de salida */}
+            <form onSubmit={(e) => handleSearchPlace('origin', e)} className="search-box">
+              <span className="point-badge origin-badge">A</span>
+              <input
+                type="text"
+                placeholder="Punto de salida (o GPS / mapa)..."
+                value={originQuery}
+                onChange={(e) => setOriginQuery(e.target.value)}
+              />
+              <button
+                type="button"
+                className={`sub-icon-btn ${mapPickTarget === 'origin' ? 'active' : ''}`}
+                onClick={() => {
+                  setMapPickTarget('origin');
+                  setMobileSheetOpen(false);
+                  showToast('Toca en el mapa el punto de salida (A)');
+                }}
+                title="Elegir salida en el mapa"
+              >
+                <MapPin size={16} />
+              </button>
+              <button type="submit" disabled={searchingTarget === 'origin'} aria-label="Buscar salida">
+                <Search size={16} />
+              </button>
+            </form>
+
+            {originResults.length > 0 && (
+              <ul className="search-results">
+                {originResults.map((place) => (
+                  <li key={place.id}>
+                    <button type="button" onClick={() => handleSelectOrigin(place)}>
+                      <MapPin size={15} />
+                      <span>{place.label}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Punto de llegada */}
+            <form onSubmit={(e) => handleSearchPlace('dest', e)} className="search-box">
+              <span className="point-badge dest-badge">B</span>
+              <input
+                type="text"
+                placeholder="Punto de llegada en Perú..."
+                value={destQuery}
+                onChange={(e) => setDestQuery(e.target.value)}
+              />
+              <button
+                type="button"
+                className={`sub-icon-btn ${mapPickTarget === 'dest' ? 'active' : ''}`}
+                onClick={() => {
+                  setMapPickTarget('dest');
+                  setMobileSheetOpen(false);
+                  showToast('Toca en el mapa el punto de llegada (B)');
+                }}
+                title="Elegir llegada en el mapa"
+              >
+                <MapPin size={16} />
+              </button>
+              <button type="submit" disabled={searchingTarget === 'dest'} aria-label="Buscar llegada">
+                <Search size={16} />
+              </button>
+            </form>
+
+            {destResults.length > 0 && (
+              <ul className="search-results">
+                {destResults.map((place) => (
+                  <li key={place.id}>
+                    <button type="button" onClick={() => handleSelectDestination(place)}>
+                      <Navigation size={15} />
+                      <span>{place.label}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {userPosition && (
+              <button
+                type="button"
+                className="use-gps-link"
+                onClick={() => {
+                  setOrigin(userPosition);
+                  setOriginQuery('Mi ubicación GPS');
+                  if (destination) calculateRoute(userPosition, destination);
+                }}
+              >
+                <LocateFixed size={13} />
+                <span>Usar mi ubicación GPS como salida</span>
+              </button>
+            )}
+          </div>
 
           {routeError && <p className="error-text">{routeError}</p>}
 
-          {searchResults.length > 0 && (
-            <ul className="search-results">
-              {searchResults.map((place) => (
-                <li key={place.id}>
-                  <button type="button" onClick={() => handleSelectDestination(place)}>
-                    <Navigation size={15} />
-                    <span>{place.label}</span>
+          {/* Resumen de ruta e indicaciones paso a paso */}
+          {route && (
+            <div className="directions-panel">
+              <div className="route-summary-card">
+                <div>
+                  <strong>Ruta activa</strong>
+                  <p>
+                    {route.distanceKm} km • {route.durationMin} min estimados
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-clear-route"
+                  onClick={() => {
+                    setRoute(null);
+                    setDestination(null);
+                    setDestQuery('');
+                    setActiveStepIdx(0);
+                  }}
+                >
+                  Limpiar
+                </button>
+              </div>
+
+              <div className="steps-list">
+                {route.steps.map((step, idx) => (
+                  <button
+                    key={`${idx}-${step.instruction}`}
+                    type="button"
+                    className={`step-item ${idx === activeStepIdx ? 'active' : ''}`}
+                    onClick={() => setActiveStepIdx(idx)}
+                  >
+                    <span className="step-icon">{getStepIcon(step)}</span>
+                    <span className="step-text">{step.instruction}</span>
+                    <span className="step-dist">
+                      {step.distanceMeters > 0 ? formatDistance(step.distanceMeters) : ''}
+                    </span>
                   </button>
-                </li>
-              ))}
-            </ul>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Filtros de radares */}
@@ -333,12 +571,12 @@ export default function App() {
 
             <button
               type="button"
-              className={`action-btn ${reportMode ? 'active' : ''}`}
+              className={`action-btn ${mapPickTarget === 'report' ? 'active' : ''}`}
               onClick={() => {
                 if (userPosition) {
                   setReportCoords({ lat: userPosition.lat, lng: userPosition.lng });
                 } else {
-                  setReportMode(true);
+                  setMapPickTarget('report');
                   setMobileSheetOpen(false);
                   showToast('Toca un punto del mapa para ubicar el radar');
                 }
@@ -386,7 +624,7 @@ export default function App() {
             </button>
           </div>
 
-          {/* Estado de integración futura TomTom */}
+          {/* Estado de integración TomTom */}
           <div className="tomtom-card">
             <div className="tomtom-title">
               <ShieldAlert size={16} />
@@ -398,27 +636,6 @@ export default function App() {
                 : 'Arquitectura lista. Agrega TOMTOM_API_KEY en backend/.env para activar flujo e incidentes en tiempo real.'}
             </p>
           </div>
-
-          {route && (
-            <div className="route-summary-card">
-              <div>
-                <strong>Ruta activa</strong>
-                <p>
-                  {route.distanceKm} km • {route.durationMin} min estimados
-                </p>
-              </div>
-              <button
-                type="button"
-                className="btn-clear-route"
-                onClick={() => {
-                  setRoute(null);
-                  setDestination(null);
-                }}
-              >
-                Limpiar
-              </button>
-            </div>
-          )}
         </div>
       </aside>
 
@@ -431,6 +648,7 @@ export default function App() {
           radars={radars}
           trafficIncidents={trafficIncidents}
           route={route}
+          origin={origin && origin.label !== 'Mi ubicación GPS' ? origin : null}
           destination={destination}
           onConfirmRadar={handleConfirmRadar}
           onMoveRadar={handleMoveRadar}
@@ -444,7 +662,13 @@ export default function App() {
           userPosition={userPosition}
           nearestRadar={nearestRadar}
           route={route}
-          nextStep={route?.steps?.[0]}
+          nextStep={route?.steps?.[activeStepIdx]}
+          stepIndex={activeStepIdx}
+          totalSteps={route?.steps?.length || 0}
+          onPrevStep={() => setActiveStepIdx((i) => Math.max(0, i - 1))}
+          onNextStep={() =>
+            setActiveStepIdx((i) => Math.min((route?.steps?.length || 1) - 1, i + 1))
+          }
         />
 
         {/* Botones flotantes táctiles para Android / tablet */}
@@ -461,7 +685,7 @@ export default function App() {
             type="button"
             className="fab"
             onClick={() => {
-              setReportMode(true);
+              setMapPickTarget('report');
               showToast('Toca el mapa donde deseas reportar el radar');
             }}
             title="Reportar en el mapa"

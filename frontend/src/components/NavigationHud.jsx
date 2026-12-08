@@ -1,4 +1,5 @@
-import { AlertTriangle, Compass, Navigation } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Compass, Navigation } from 'lucide-react';
+import { formatDistance } from '../services/navigation';
 
 export default function NavigationHud({
   gpsActive,
@@ -6,6 +7,10 @@ export default function NavigationHud({
   nearestRadar,
   route,
   nextStep,
+  stepIndex = 0,
+  totalSteps = 0,
+  onPrevStep,
+  onNextStep,
 }) {
   const showRadarWarning = nearestRadar && nearestRadar.distanceMeters <= 700;
   const speedKmh = userPosition?.speedKmh ?? 0;
@@ -31,12 +36,46 @@ export default function NavigationHud({
         <div className="hud-route-bar">
           <div className="hud-instruction">
             <Navigation size={18} />
-            <span>{nextStep?.instruction || 'Sigue la ruta trazada'}</span>
+            <div>
+              <span>{nextStep?.instruction || 'Sigue la ruta trazada'}</span>
+              {nextStep?.distanceMeters > 0 && (
+                <small className="hud-step-dist">
+                  En {formatDistance(nextStep.distanceMeters)}
+                </small>
+              )}
+            </div>
           </div>
-          <div className="hud-metrics">
-            <span>{route.distanceKm} km</span>
-            <span>•</span>
-            <span>{route.durationMin} min</span>
+
+          <div className="hud-right-col">
+            <div className="hud-metrics">
+              <span>{route.distanceKm} km</span>
+              <span>•</span>
+              <span>{route.durationMin} min</span>
+            </div>
+
+            {totalSteps > 1 && (
+              <div className="hud-step-nav">
+                <button
+                  type="button"
+                  onClick={onPrevStep}
+                  disabled={stepIndex <= 0}
+                  aria-label="Indicación anterior"
+                >
+                  <ChevronLeft size={16} />
+                </button>
+                <span>
+                  {stepIndex + 1}/{totalSteps}
+                </span>
+                <button
+                  type="button"
+                  onClick={onNextStep}
+                  disabled={stepIndex >= totalSteps - 1}
+                  aria-label="Siguiente indicación"
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
