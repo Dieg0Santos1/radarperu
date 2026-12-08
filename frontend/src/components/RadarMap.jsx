@@ -10,6 +10,7 @@ import {
   useMapEvents,
 } from 'react-leaflet';
 import L from 'leaflet';
+import 'leaflet-rotate';
 import { getTomTomTrafficConfig } from '../services/trafficTomTom';
 
 const RADAR_META = {
@@ -61,7 +62,7 @@ const roadClosedIcon = L.divIcon({
   popupAnchor: [0, -14],
 });
 
-function MapController({ center, followGps, routePolyline }) {
+function MapController({ center, followGps, routePolyline, bearing, onBearingChange }) {
   const map = useMap();
 
   useEffect(() => {
@@ -77,6 +78,27 @@ function MapController({ center, followGps, routePolyline }) {
       map.fitBounds(routePolyline, { padding: [48, 48] });
     }
   }, [routePolyline, map]);
+
+  useEffect(() => {
+    if (typeof map.setBearing === 'function' && typeof bearing === 'number') {
+      const current = typeof map.getBearing === 'function' ? map.getBearing() : 0;
+      if (Math.abs(current - bearing) > 0.5) {
+        map.setBearing(bearing);
+      }
+    }
+  }, [bearing, map]);
+
+  useEffect(() => {
+    const handleRotate = () => {
+      if (typeof map.getBearing === 'function' && onBearingChange) {
+        onBearingChange(Math.round(map.getBearing()));
+      }
+    };
+    map.on('rotate', handleRotate);
+    return () => {
+      map.off('rotate', handleRotate);
+    };
+  }, [map, onBearingChange]);
 
   return null;
 }
@@ -102,6 +124,8 @@ export default function RadarMap({
   onConfirmRadar,
   onMoveRadar,
   repositionMode,
+  bearing,
+  onBearingChange,
   onMapClick,
   showTrafficLayer,
 }) {
@@ -113,6 +137,11 @@ export default function RadarMap({
       zoom={13}
       className="radar-map"
       zoomControl={false}
+      rotate={true}
+      touchRotate={true}
+      shiftKeyRotate={true}
+      rotateControl={false}
+      bearing={bearing}
     >
       {/* Capa base OpenStreetMap */}
       <TileLayer
@@ -129,6 +158,8 @@ export default function RadarMap({
         center={userPosition || center}
         followGps={followGps}
         routePolyline={route?.polyline}
+        bearing={bearing}
+        onBearingChange={onBearingChange}
       />
       <MapClickHandler onMapClick={onMapClick} />
 

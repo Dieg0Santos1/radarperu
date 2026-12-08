@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   ChevronDown,
   ChevronUp,
+  Compass,
   CornerUpLeft,
   CornerUpRight,
   Flag,
@@ -13,6 +14,8 @@ import {
   Menu,
   Move,
   Navigation,
+  RotateCcw,
+  RotateCw,
   Search,
   ShieldAlert,
   Volume2,
@@ -89,6 +92,8 @@ export default function App() {
   const [routeError, setRouteError] = useState('');
 
   const [repositionMode, setRepositionMode] = useState(false);
+  const [bearing, setBearing] = useState(0);
+  const [autoRotateGps, setAutoRotateGps] = useState(true);
   const [reportCoords, setReportCoords] = useState(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -168,6 +173,19 @@ export default function App() {
       setActiveStepIdx(findClosestStepIndex(userPosition, route.steps));
     }
   }, [gpsActive, userPosition, route]);
+
+  // Orientar el mapa automáticamente según el rumbo del GPS en movimiento
+  useEffect(() => {
+    if (
+      autoRotateGps &&
+      gpsActive &&
+      typeof userPosition?.heading === 'number' &&
+      !Number.isNaN(userPosition.heading) &&
+      (userPosition.speedKmh ?? 0) >= 3
+    ) {
+      setBearing(Math.round(-userPosition.heading));
+    }
+  }, [autoRotateGps, gpsActive, userPosition]);
 
   const toggleGps = () => {
     if (gpsActive) {
@@ -831,6 +849,8 @@ export default function App() {
           onConfirmRadar={handleConfirmRadar}
           onMoveRadar={handleMoveRadar}
           repositionMode={repositionMode}
+          bearing={bearing}
+          onBearingChange={setBearing}
           onMapClick={handleMapClick}
           showTrafficLayer={showTrafficLayer}
         />
@@ -849,8 +869,58 @@ export default function App() {
           }
         />
 
-        {/* Botones flotantes táctiles para Android / tablet */}
+        {/* Botones flotantes táctiles para Android / tablet y giro de mapa */}
         <div className="floating-controls">
+          <div className="rotate-controls" title="Girar mapa (en celular también con 2 dedos; en PC con Shift + mouse)">
+            <button
+              type="button"
+              className="fab fab-sm"
+              onClick={() => {
+                setAutoRotateGps(false);
+                setBearing((b) => b - 30);
+              }}
+              aria-label="Girar mapa a la izquierda"
+              title="Girar izquierda (-30°)"
+            >
+              <RotateCcw size={18} />
+            </button>
+            <button
+              type="button"
+              className={`fab fab-sm ${autoRotateGps && gpsActive ? 'fab-active' : ''}`}
+              onClick={() => {
+                if (bearing !== 0) {
+                  setBearing(0);
+                  showToast('Mapa orientado al Norte');
+                } else {
+                  setAutoRotateGps((v) => {
+                    const next = !v;
+                    showToast(next ? 'Auto-giro GPS activado' : 'Auto-giro GPS desactivado');
+                    return next;
+                  });
+                }
+              }}
+              aria-label="Restablecer Norte / Auto-giro GPS"
+              title="Tocar para orientar al Norte (o activar auto-giro GPS)"
+            >
+              <Compass
+                size={20}
+                style={{ transform: `rotate(${bearing}deg)`, transition: 'transform 0.2s ease' }}
+              />
+            </button>
+            <button
+              type="button"
+              className="fab fab-sm"
+              onClick={() => {
+                setAutoRotateGps(false);
+                setBearing((b) => b + 30);
+              }}
+              aria-label="Girar mapa a la derecha"
+              title="Girar derecha (+30°)"
+            >
+              <RotateCw size={18} />
+            </button>
+          </div>
+
           <button
             type="button"
             className={`fab ${gpsActive ? 'fab-active' : ''}`}
