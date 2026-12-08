@@ -1,0 +1,82 @@
+/**
+ * Gestión local (localStorage) de sitios guardados (Casa, Trabajo, Favoritos)
+ * y cronología de lugares visitados para Radar Perú.
+ */
+
+const PLACES_KEY = 'radar_peru_saved_places_v1';
+const TIMELINE_KEY = 'radar_peru_visit_timeline_v1';
+
+const DEFAULT_PLACES = [
+  {
+    id: 'home',
+    tag: 'home',
+    name: 'Mi Casa',
+    label: 'Definir ubicación de Casa',
+    lat: null,
+    lng: null,
+  },
+  {
+    id: 'work',
+    tag: 'work',
+    name: 'Mi Trabajo',
+    label: 'Definir ubicación de Trabajo',
+    lat: null,
+    lng: null,
+  },
+];
+
+export function loadSavedPlaces() {
+  try {
+    const raw = localStorage.getItem(PLACES_KEY);
+    if (!raw) return DEFAULT_PLACES;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length ? parsed : DEFAULT_PLACES;
+  } catch {
+    return DEFAULT_PLACES;
+  }
+}
+
+export function persistSavedPlaces(places) {
+  localStorage.setItem(PLACES_KEY, JSON.stringify(places));
+}
+
+export function loadVisitTimeline() {
+  try {
+    const raw = localStorage.getItem(TIMELINE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addVisitToTimeline(entry) {
+  const current = loadVisitTimeline();
+  const item = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    label: entry.label || 'Lugar visitado',
+    lat: Number(entry.lat),
+    lng: Number(entry.lng),
+    visitedAt: new Date().toISOString(),
+  };
+
+  const latest = current[0];
+  if (
+    latest &&
+    Math.abs(latest.lat - item.lat) < 0.0003 &&
+    Math.abs(latest.lng - item.lng) < 0.0003 &&
+    Date.now() - new Date(latest.visitedAt).getTime() < 120000
+  ) {
+    return current;
+  }
+
+  const next = [item, ...current].slice(0, 40);
+  localStorage.setItem(TIMELINE_KEY, JSON.stringify(next));
+  return next;
+}
+
+export function clearVisitTimeline() {
+  localStorage.removeItem(TIMELINE_KEY);
+  return [];
+}
