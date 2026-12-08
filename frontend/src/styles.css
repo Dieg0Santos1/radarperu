@@ -733,6 +733,35 @@ body,
   gap: 10px;
 }
 
+.hud-speeding-alert {
+  background: rgba(185, 28, 28, 0.96);
+  border: 2px solid #fca5a5;
+  color: #ffffff;
+  padding: 11px 15px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 440px;
+  box-shadow: 0 8px 24px rgba(185, 28, 28, 0.45);
+  animation: speedingPulse 1.1s infinite alternate;
+}
+
+@keyframes speedingPulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.015); }
+}
+
+.hud-speeding-alert div {
+  display: flex;
+  flex-direction: column;
+}
+
+.hud-speeding-alert span {
+  font-size: 0.82rem;
+  opacity: 0.95;
+}
+
 .hud-alert {
   background: rgba(220, 38, 38, 0.94);
   color: white;
@@ -745,14 +774,53 @@ body,
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
-.hud-alert div {
+.hud-alert.upcoming {
+  background: rgba(15, 23, 42, 0.93);
+  border: 1px solid #f59e0b;
+}
+
+.hud-alert-body {
+  flex: 1;
   display: flex;
   flex-direction: column;
+  gap: 4px;
+}
+
+.hud-alert-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-limit-chip {
+  background: rgba(255, 255, 255, 0.16);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .hud-alert span {
   font-size: 0.84rem;
   opacity: 0.95;
+}
+
+.proximity-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.proximity-fill {
+  height: 100%;
+  background: #fde047;
+  border-radius: 999px;
+  transition: width 0.35s ease;
 }
 
 .hud-route-bar {
@@ -829,10 +897,42 @@ body,
   white-space: nowrap;
 }
 
-.hud-speedometer {
+.hud-speed-cluster {
   position: fixed;
   right: 18px;
   top: 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.speed-limit-sign {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 5px solid #dc2626;
+  color: #0f172a;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+}
+
+.sign-num {
+  font-size: 1.25rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.sign-label {
+  font-size: 0.56rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.hud-speedometer {
   background: rgba(15, 23, 42, 0.9);
   border: 2px solid var(--border);
   border-radius: 16px;
@@ -843,6 +943,11 @@ body,
 
 .hud-speedometer.active {
   border-color: var(--accent);
+}
+
+.hud-speedometer.speeding {
+  background: rgba(185, 28, 28, 0.95);
+  border-color: #fca5a5;
 }
 
 .speed-value {
@@ -1127,7 +1232,7 @@ body,
     bottom: 82px;
   }
 
-  .hud-speedometer {
+  .hud-speed-cluster {
     top: auto;
     bottom: 82px;
     left: 14px;

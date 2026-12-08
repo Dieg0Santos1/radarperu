@@ -74,6 +74,7 @@ export default function App() {
   const [userPosition, setUserPosition] = useState(null);
   const watchIdRef = useRef(null);
   const lastWarnedRadarRef = useRef(null);
+  const lastSpeedAlertAtRef = useRef(0);
 
   // Planificador: punto de salida (origen) y punto de llegada (destino)
   const [originQuery, setOriginQuery] = useState('');
@@ -140,11 +141,19 @@ export default function App() {
     }
   }, [showToast]);
 
-  // Alerta de voz/vibración al acercarse a un radar (< 500 m)
+  // Alerta inteligente de proximidad (< 500 m) y límite de velocidad de la vía
   const nearestRadar = useMemo(
     () => findNearestRadar(userPosition, radars),
     [userPosition, radars]
   );
+
+  // Límite vigente: el del punto de control cercano (<= 1200 m) o 60 km/h vía urbana por defecto
+  const activeSpeedLimit = useMemo(() => {
+    if (nearestRadar && nearestRadar.distanceMeters <= 1200 && nearestRadar.speed_limit_kmh) {
+      return Number(nearestRadar.speed_limit_kmh);
+    }
+    return 60;
+  }, [nearestRadar]);
 
   useEffect(() => {
     if (!nearestRadar || nearestRadar.distanceMeters > 500) return;
@@ -155,17 +164,45 @@ export default function App() {
       navigator.vibrate([180, 90, 180]);
     }
     if (voiceAlerts && 'speechSynthesis' in window) {
+      const typePrefix =
+        nearestRadar.type === 'red_light_camera'
+          ? 'Cámara de semáforo'
+          : nearestRadar.type === 'police_control'
+            ? 'Control policial'
+            : 'Radar de velocidad';
       const limitText = nearestRadar.speed_limit_kmh
         ? ` Límite ${nearestRadar.speed_limit_kmh} kilómetros por hora.`
         : '';
       const utterance = new SpeechSynthesisUtterance(
-        `Atención, ${nearestRadar.title} a ${nearestRadar.distanceMeters} metros.${limitText}`
+        `Atención, ${typePrefix}: ${nearestRadar.title} a ${nearestRadar.distanceMeters} metros.${limitText}`
       );
       utterance.lang = 'es-PE';
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     }
   }, [nearestRadar, voiceAlerts]);
+
+  // Aviso por voz/vibración al superar el límite permitido (cooldown 12s)
+  useEffect(() => {
+    if (!gpsActive || !userPosition || activeSpeedLimit <= 0) return;
+    const speedKmh = userPosition.speedKmh ?? 0;
+    if (speedKmh <= activeSpeedLimit) return;
+
+    const now = Date.now();
+    if (now - lastSpeedAlertAtRef.current < 12000) return;
+    lastSpeedAlertAtRef.current = now;
+
+    if (navigator.vibrate) {
+      navigator.vibrate([250, 100, 250]);
+    }
+    if (voiceAlerts && 'speechSynthesis' in window) {
+      const utterance = new SpeechSynthesisUtterance(
+        `Exceso de velocidad. El límite permitido es ${activeSpeedLimit} kilómetros por hora.`
+      );
+      utterance.lang = 'es-PE';
+      window.speechSynthesis.speak(utterance);
+    }
+  }, [gpsActive, userPosition, activeSpeedLimit, voiceAlerts]);
 
   // Avance automático de indicaciones cuando el GPS está activo
   useEffect(() => {
@@ -859,6 +896,7 @@ export default function App() {
           gpsActive={gpsActive}
           userPosition={userPosition}
           nearestRadar={nearestRadar}
+          activeSpeedLimit={activeSpeedLimit}
           route={route}
           nextStep={route?.steps?.[activeStepIdx]}
           stepIndex={activeStepIdx}
