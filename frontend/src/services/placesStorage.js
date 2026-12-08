@@ -61,6 +61,7 @@ export function addVisitToTimeline(entry) {
     visitedAt: new Date().toISOString(),
   };
 
+  // Evita duplicar exactamente el mismo lugar consecutivo en menos de 2 minutos
   const latest = current[0];
   if (
     latest &&
@@ -80,3 +81,4 @@ export function clearVisitTimeline() {
   localStorage.removeItem(TIMELINE_KEY);
   return [];
 }
+

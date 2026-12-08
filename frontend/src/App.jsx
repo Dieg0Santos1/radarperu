@@ -728,6 +728,7 @@ export default function App() {
             >
               <option value="all">Todas las alertas</option>
               <option value="speed_camera">Cámaras de velocidad</option>
+              <option value="red_light_camera">Cámaras de semáforo</option>
               <option value="mobile_radar">Radares móviles</option>
               <option value="police_control">Controles policiales</option>
               <option value="school_zone">Zonas escolares</option>

@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS radars (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   title VARCHAR(140) NOT NULL,
-  type ENUM('speed_camera', 'mobile_radar', 'police_control', 'school_zone', 'hazard') NOT NULL DEFAULT 'speed_camera',
+  type ENUM('speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard') NOT NULL DEFAULT 'speed_camera',
   latitude DECIMAL(10, 7) NOT NULL,
   longitude DECIMAL(10, 7) NOT NULL,
   speed_limit_kmh SMALLINT UNSIGNED NULL COMMENT 'Límite máximo permitido en km/h',

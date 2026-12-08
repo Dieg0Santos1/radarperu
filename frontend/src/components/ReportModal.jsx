@@ -75,6 +75,7 @@ export default function ReportModal({ coords, onClose, onSubmit }) {
               Tipo
               <select value={type} onChange={(e) => setType(e.target.value)}>
                 <option value="speed_camera">Cámara de velocidad</option>
+                <option value="red_light_camera">Cámara de semáforo</option>
                 <option value="mobile_radar">Radar móvil</option>
                 <option value="police_control">Control policial</option>
                 <option value="school_zone">Zona escolar</option>

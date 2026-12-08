@@ -15,6 +15,7 @@ final class RadarController
     private const VALID_TYPES = [
         'speed_camera',
         'mobile_radar',
+        'red_light_camera',
         'police_control',
         'school_zone',
         'hazard',
