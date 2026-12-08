@@ -29,6 +29,7 @@ import UserMenuDropdown from './components/UserMenuDropdown';
 import {
   confirmRadar,
   createRadar,
+  createTrafficIncident,
   fetchRadars,
   fetchTrafficIncidents,
   fetchTrafficStatus,
@@ -124,6 +125,8 @@ export default function App() {
 
   useEffect(() => {
     loadData();
+    const timer = setInterval(loadData, 30000);
+    return () => clearInterval(timer);
   }, [loadData]);
 
   // Detectar si abrieron un enlace de ubicación compartida (?lat=...&lng=...)
@@ -550,6 +553,16 @@ export default function App() {
       showToast('Radar guardado en la base de datos');
     } catch (err) {
       showToast(`No se pudo guardar: ${err.message}`);
+    }
+  };
+
+  const handleCreateTraffic = async (payload) => {
+    try {
+      await createTrafficIncident(payload);
+      await loadData();
+      showToast('Reporte de tráfico publicado en vivo');
+    } catch (err) {
+      showToast(`No se pudo publicar: ${err.message}`);
     }
   };
 
@@ -1070,7 +1083,8 @@ export default function App() {
         <ReportModal
           coords={reportCoords}
           onClose={() => setReportCoords(null)}
-          onSubmit={handleCreateRadar}
+          onSubmitRadar={handleCreateRadar}
+          onSubmitTraffic={handleCreateTraffic}
         />
       )}
     </div>

@@ -54,13 +54,26 @@ const destinationIcon = L.divIcon({
   iconAnchor: [17, 17],
 });
 
-const roadClosedIcon = L.divIcon({
-  className: 'custom-closed-icon',
-  html: `<div class="radar-pin" style="background:#991b1b"><span>⛔</span></div>`,
-  iconSize: [32, 32],
-  iconAnchor: [16, 16],
-  popupAnchor: [0, -14],
-});
+const TRAFFIC_META = {
+  accident: { label: 'Accidente', color: '#dc2626', badge: '💥' },
+  broken_vehicle: { label: 'Vehículo averiado', color: '#d97706', badge: '🔧' },
+  congestion: { label: 'Congestión', color: '#ea580c', badge: '🚗' },
+  construction: { label: 'Obras en la pista', color: '#ca8a04', badge: '🚧' },
+  road_closed: { label: 'Calle cerrada', color: '#991b1b', badge: '⛔' },
+  detour: { label: 'Desvío temporal', color: '#7c3aed', badge: '↪️' },
+  weather: { label: 'Clima adverso', color: '#0284c7', badge: '🌧️' },
+};
+
+function createTrafficIcon(category) {
+  const meta = TRAFFIC_META[category] || TRAFFIC_META.congestion;
+  return L.divIcon({
+    className: 'custom-traffic-icon',
+    html: `<div class="radar-pin traffic-pin" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+    popupAnchor: [0, -14],
+  });
+}
 
 function MapController({ center, followGps, routePolyline, bearing, onBearingChange }) {
   const map = useMap();
@@ -256,41 +269,28 @@ export default function RadarMap({
         );
       })}
 
-      {/* Incidentes de tráfico y vías cerradas (Comunidad / TomTom) */}
+      {/* Incidentes de tráfico comunitario en vivo (y TomTom) */}
       {showTrafficLayer &&
-        trafficIncidents.map((inc, idx) =>
-          inc.category === 'road_closed' ? (
+        trafficIncidents.map((inc, idx) => {
+          const tMeta = TRAFFIC_META[inc.category] || TRAFFIC_META.congestion;
+          return (
             <Marker
-              key={`closed-${inc.id || idx}`}
+              key={`traffic-${inc.id || idx}`}
               position={[Number(inc.latitude), Number(inc.longitude)]}
-              icon={roadClosedIcon}
+              icon={createTrafficIcon(inc.category)}
             >
               <Popup>
                 <div className="radar-popup">
-                  <span className="popup-tag" style={{ background: '#991b1b' }}>
-                    Vía cerrada
+                  <span className="popup-tag" style={{ background: tMeta.color }}>
+                    {tMeta.label} ({inc.source === 'tomtom' ? 'TomTom' : 'Comunidad'})
                   </span>
-                  <h4>{inc.road_name || 'Cierre vial'}</h4>
+                  {inc.road_name && <h4>{inc.road_name}</h4>}
                   <p className="popup-desc">{inc.description}</p>
                 </div>
               </Popup>
             </Marker>
-          ) : (
-            <Circle
-              key={inc.id || idx}
-              center={[Number(inc.latitude), Number(inc.longitude)]}
-              radius={140}
-              pathOptions={{ color: '#f59e0b', fillColor: '#ef4444', fillOpacity: 0.28, weight: 2 }}
-            >
-              <Popup>
-                <strong>Tráfico ({inc.source === 'tomtom' ? 'TomTom' : 'Comunidad'})</strong>
-                <br />
-                {inc.road_name && <span>{inc.road_name}<br /></span>}
-                {inc.description}
-              </Popup>
-            </Circle>
-          )
-        )}
+          );
+        })}
     </MapContainer>
   );
 }

@@ -128,6 +128,13 @@ export async function fetchTrafficIncidents(bounds) {
   }
 }
 
+export async function createTrafficIncident(payload) {
+  return request('/traffic/incidents', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function saveRoute(routeData) {
   return request('/routes', {
     method: 'POST',

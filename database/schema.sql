@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS traffic_reports (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   source ENUM('community', 'tomtom') NOT NULL DEFAULT 'community',
   external_id VARCHAR(120) NULL COMMENT 'ID de incidente TomTom cuando se integre',
-  category ENUM('congestion', 'accident', 'road_closed', 'construction', 'weather') NOT NULL DEFAULT 'congestion',
+  category ENUM('congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather') NOT NULL DEFAULT 'congestion',
   severity ENUM('low', 'moderate', 'high', 'critical') NOT NULL DEFAULT 'moderate',
   latitude DECIMAL(10, 7) NOT NULL,
   longitude DECIMAL(10, 7) NOT NULL,

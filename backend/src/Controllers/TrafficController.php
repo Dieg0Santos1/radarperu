@@ -31,11 +31,11 @@ final class TrafficController
 
     public function incidents(): void
     {
-        // Por defecto cubre Lima Metropolitana si no se envía bbox
-        $minLat = isset($_GET['minLat']) ? (float) $_GET['minLat'] : -12.35;
-        $minLng = isset($_GET['minLng']) ? (float) $_GET['minLng'] : -77.25;
-        $maxLat = isset($_GET['maxLat']) ? (float) $_GET['maxLat'] : -11.80;
-        $maxLng = isset($_GET['maxLng']) ? (float) $_GET['maxLng'] : -76.75;
+        // Por defecto cubre todo el Perú si no se envía bbox
+        $minLat = isset($_GET['minLat']) ? (float) $_GET['minLat'] : -18.5;
+        $minLng = isset($_GET['minLng']) ? (float) $_GET['minLng'] : -81.5;
+        $maxLat = isset($_GET['maxLat']) ? (float) $_GET['maxLat'] : 0.5;
+        $maxLng = isset($_GET['maxLng']) ? (float) $_GET['maxLng'] : -68.5;
 
         $incidents = $this->trafficService->getIncidentsInBounds($minLat, $minLng, $maxLat, $maxLng);
 
@@ -71,7 +71,15 @@ final class TrafficController
             Http::error('Campos requeridos: latitude, longitude y description.', 422);
         }
 
-        $allowedCategories = ['congestion', 'accident', 'road_closed', 'construction', 'weather'];
+        $allowedCategories = [
+            'congestion',
+            'accident',
+            'broken_vehicle',
+            'road_closed',
+            'construction',
+            'detour',
+            'weather',
+        ];
         $allowedSeverities = ['low', 'moderate', 'high', 'critical'];
 
         $category = in_array($body['category'] ?? '', $allowedCategories, true) ? $body['category'] : 'congestion';
