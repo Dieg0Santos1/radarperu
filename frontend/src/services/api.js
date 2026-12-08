@@ -1,0 +1,136 @@
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+
+// Datos locales de respaldo para que el mapa funcione incluso antes de iniciar PHP/MySQL
+const FALLBACK_RADARS = [
+  {
+    id: 1,
+    title: 'Cámara Vía Expresa - Javier Prado',
+    type: 'speed_camera',
+    latitude: -12.09082,
+    longitude: -77.02264,
+    speed_limit_kmh: 80,
+    department: 'Lima',
+    road_name: 'Vía Expresa Paseo de la República',
+    description: 'Control electrónico de velocidad sentido sur.',
+    confirmations: 42,
+  },
+  {
+    id: 2,
+    title: 'Radar Costa Verde - Magdalena',
+    type: 'speed_camera',
+    latitude: -12.09725,
+    longitude: -77.07152,
+    speed_limit_kmh: 60,
+    department: 'Lima',
+    road_name: 'Circuito de Playas Costa Verde',
+    description: 'Cámara fija hacia San Miguel.',
+    confirmations: 31,
+  },
+  {
+    id: 3,
+    title: 'Zona Escolar Av. Arequipa cdra. 24',
+    type: 'school_zone',
+    latitude: -12.08841,
+    longitude: -77.03351,
+    speed_limit_kmh: 30,
+    department: 'Lima',
+    road_name: 'Av. Arequipa',
+    description: 'Velocidad reducida en horario escolar.',
+    confirmations: 27,
+  },
+  {
+    id: 4,
+    title: 'Control Policial Óvalo Higuereta',
+    type: 'police_control',
+    latitude: -12.12689,
+    longitude: -77.00148,
+    speed_limit_kmh: 50,
+    department: 'Lima',
+    road_name: 'Av. Benavides / Tomás Marsano',
+    description: 'Punto habitual de control vehicular.',
+    confirmations: 15,
+  },
+];
+
+async function request(path, options = {}) {
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+    ...options,
+  });
+
+  const data = await response.json();
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `Error HTTP ${response.status}`);
+  }
+  return data;
+}
+
+export async function fetchRadars(filters = {}) {
+  const params = new URLSearchParams();
+  if (filters.type && filters.type !== 'all') params.set('type', filters.type);
+  if (filters.department) params.set('department', filters.department);
+  const query = params.toString() ? `?${params.toString()}` : '';
+
+  try {
+    const res = await request(`/radars${query}`);
+    return { items: res.data || [], offlineFallback: false };
+  } catch {
+    const filtered = FALLBACK_RADARS.filter(
+      (item) => !filters.type || filters.type === 'all' || item.type === filters.type
+    );
+    return { items: filtered, offlineFallback: true };
+  }
+}
+
+export async function createRadar(payload) {
+  const res = await request('/radars', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function confirmRadar(id) {
+  return request(`/radars/${id}/confirm`, { method: 'POST' });
+}
+
+export async function updateRadarLocation(id, latitude, longitude) {
+  return request(`/radars/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ latitude, longitude }),
+  });
+}
+
+export async function fetchTrafficStatus() {
+  try {
+    return await request('/traffic/status');
+  } catch {
+    return { ok: false, provider: 'offline', configured: false, tomtom_ready: true };
+  }
+}
+
+export async function fetchTrafficIncidents(bounds) {
+  const params = new URLSearchParams();
+  if (bounds) {
+    params.set('minLat', String(bounds.minLat));
+    params.set('minLng', String(bounds.minLng));
+    params.set('maxLat', String(bounds.maxLat));
+    params.set('maxLng', String(bounds.maxLng));
+  }
+  try {
+    const res = await request(`/traffic/incidents?${params.toString()}`);
+    return res.data || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveRoute(routeData) {
+  return request('/routes', {
+    method: 'POST',
+    body: JSON.stringify(routeData),
+  });
+}

@@ -1,0 +1,220 @@
+import { useEffect } from 'react';
+import {
+  Circle,
+  MapContainer,
+  Marker,
+  Polyline,
+  Popup,
+  TileLayer,
+  useMap,
+  useMapEvents,
+} from 'react-leaflet';
+import L from 'leaflet';
+import { getTomTomTrafficConfig } from '../services/trafficTomTom';
+
+const RADAR_META = {
+  speed_camera: { label: 'Cámara fija', color: '#ef4444', badge: '📷' },
+  mobile_radar: { label: 'Radar móvil', color: '#f97316', badge: '📡' },
+  police_control: { label: 'Control policial', color: '#3b82f6', badge: '🚓' },
+  school_zone: { label: 'Zona escolar', color: '#eab308', badge: '🚸' },
+  hazard: { label: 'Peligro vial', color: '#a855f7', badge: '⚠️' },
+};
+
+function createRadarIcon(type, draggable = false) {
+  const meta = RADAR_META[type] || RADAR_META.speed_camera;
+  return L.divIcon({
+    className: 'custom-radar-icon',
+    html: `<div class="radar-pin ${draggable ? 'radar-pin-draggable' : ''}" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
+    popupAnchor: [0, -16],
+  });
+}
+
+const userGpsIcon = L.divIcon({
+  className: 'custom-gps-icon',
+  html: `<div class="gps-dot"><div class="gps-pulse"></div></div>`,
+  iconSize: [24, 24],
+  iconAnchor: [12, 12],
+});
+
+const destinationIcon = L.divIcon({
+  className: 'custom-dest-icon',
+  html: `<div class="dest-pin">🏁</div>`,
+  iconSize: [34, 34],
+  iconAnchor: [17, 17],
+});
+
+function MapController({ center, followGps, routePolyline }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (followGps && center) {
+      map.flyTo([center.lat, center.lng], Math.max(map.getZoom(), 15), {
+        duration: 0.6,
+      });
+    }
+  }, [center, followGps, map]);
+
+  useEffect(() => {
+    if (routePolyline && routePolyline.length > 1) {
+      map.fitBounds(routePolyline, { padding: [48, 48] });
+    }
+  }, [routePolyline, map]);
+
+  return null;
+}
+
+function MapClickHandler({ onMapClick }) {
+  useMapEvents({
+    click(e) {
+      onMapClick({ lat: e.latlng.lat, lng: e.latlng.lng });
+    },
+  });
+  return null;
+}
+
+export default function RadarMap({
+  center,
+  userPosition,
+  followGps,
+  radars,
+  trafficIncidents,
+  route,
+  destination,
+  onConfirmRadar,
+  onMoveRadar,
+  repositionMode,
+  onMapClick,
+  showTrafficLayer,
+}) {
+  const tomtom = getTomTomTrafficConfig();
+
+  return (
+    <MapContainer
+      center={[center.lat, center.lng]}
+      zoom={13}
+      className="radar-map"
+      zoomControl={false}
+    >
+      {/* Capa base OpenStreetMap */}
+      <TileLayer
+        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+      />
+
+      {/* Capa futura TomTom Traffic Tiles cuando se active en .env */}
+      {showTrafficLayer && tomtom.enabled && tomtom.tileUrl && (
+        <TileLayer url={tomtom.tileUrl} opacity={0.75} />
+      )}
+
+      <MapController
+        center={userPosition || center}
+        followGps={followGps}
+        routePolyline={route?.polyline}
+      />
+      <MapClickHandler onMapClick={onMapClick} />
+
+      {/* Posición GPS del conductor */}
+      {userPosition && (
+        <>
+          <Circle
+            center={[userPosition.lat, userPosition.lng]}
+            radius={Math.min(userPosition.accuracy || 35, 120)}
+            pathOptions={{ color: '#38bdf8', fillColor: '#38bdf8', fillOpacity: 0.14, weight: 1 }}
+          />
+          <Marker position={[userPosition.lat, userPosition.lng]} icon={userGpsIcon}>
+            <Popup>
+              <strong>Tu ubicación GPS</strong>
+              <br />
+              Velocidad: {userPosition.speedKmh ?? 0} km/h
+            </Popup>
+          </Marker>
+        </>
+      )}
+
+      {/* Destino y ruta OSRM */}
+      {destination && (
+        <Marker position={[destination.lat, destination.lng]} icon={destinationIcon}>
+          <Popup>
+            <strong>Destino</strong>
+            <br />
+            {destination.label}
+          </Popup>
+        </Marker>
+      )}
+
+      {route?.polyline && (
+        <Polyline
+          positions={route.polyline}
+          pathOptions={{ color: '#2563eb', weight: 6, opacity: 0.85 }}
+        />
+      )}
+
+      {/* Radares y controles */}
+      {radars.map((radar) => {
+        const meta = RADAR_META[radar.type] || RADAR_META.speed_camera;
+        return (
+          <Marker
+            key={radar.id}
+            position={[Number(radar.latitude), Number(radar.longitude)]}
+            icon={createRadarIcon(radar.type, repositionMode)}
+            draggable={repositionMode}
+            eventHandlers={
+              repositionMode
+                ? {
+                    dragend: (e) => {
+                      const pos = e.target.getLatLng();
+                      onMoveRadar(radar.id, pos.lat, pos.lng);
+                    },
+                  }
+                : undefined
+            }
+          >
+            <Popup>
+              <div className="radar-popup">
+                <span className="popup-tag" style={{ background: meta.color }}>
+                  {meta.label}
+                </span>
+                <h4>{radar.title}</h4>
+                {radar.road_name && <p className="popup-road">{radar.road_name}</p>}
+                {radar.speed_limit_kmh && (
+                  <p className="popup-limit">Límite: {radar.speed_limit_kmh} km/h</p>
+                )}
+                {radar.description && <p className="popup-desc">{radar.description}</p>}
+                <div className="popup-actions">
+                  <span>👍 {radar.confirmations ?? 1}</span>
+                  <button
+                    type="button"
+                    className="btn-confirm-popup"
+                    onClick={() => onConfirmRadar(radar.id)}
+                  >
+                    Confirmar
+                  </button>
+                </div>
+              </div>
+            </Popup>
+          </Marker>
+        );
+      })}
+
+      {/* Incidentes de tráfico (Comunidad / TomTom futuro) */}
+      {showTrafficLayer &&
+        trafficIncidents.map((inc, idx) => (
+          <Circle
+            key={inc.id || idx}
+            center={[Number(inc.latitude), Number(inc.longitude)]}
+            radius={140}
+            pathOptions={{ color: '#f59e0b', fillColor: '#ef4444', fillOpacity: 0.28, weight: 2 }}
+          >
+            <Popup>
+              <strong>Tráfico ({inc.source === 'tomtom' ? 'TomTom' : 'Comunidad'})</strong>
+              <br />
+              {inc.road_name && <span>{inc.road_name}<br /></span>}
+              {inc.description}
+            </Popup>
+          </Circle>
+        ))}
+    </MapContainer>
+  );
+}

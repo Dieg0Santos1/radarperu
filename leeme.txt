@@ -1,0 +1,14 @@
+Para volver a iniciar tu proyecto en localhost, abre dos terminales en VS Code:
+
+Terminal 1 — Backend PHP (http://127.0.0.1:8000)
+powershell
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+cd "G:\Sistema maps Radar"
+php -S 127.0.0.1:8000 -t backend/public
+Terminal 2 — Frontend React (http://localhost:5173)
+powershell
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+cd "G:\Sistema maps Radar\frontend"
+npm.cmd run dev
+
+Luego abre http://localhost:5173 en tu navegador. (Si en algún momento quieres detener cualquiera de los dos servidores, presiona Ctrl + C en su terminal).

@@ -1,0 +1,15 @@
+# Dependencias y compilaciones
+node_modules/
+frontend/node_modules/
+frontend/dist/
+deploy_hosting/
+
+# Variables de entorno y claves privadas (no subir a GitHub)
+.env
+backend/.env
+frontend/.env
+
+# Sistema y editores
+.DS_Store
+Thumbs.db
+*.log
