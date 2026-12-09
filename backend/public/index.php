@@ -12,11 +12,13 @@ require_once __DIR__ . '/../src/Services/Traffic/TrafficServiceFactory.php';
 require_once __DIR__ . '/../src/Controllers/RadarController.php';
 require_once __DIR__ . '/../src/Controllers/TrafficController.php';
 require_once __DIR__ . '/../src/Controllers/RouteController.php';
+require_once __DIR__ . '/../src/Controllers/SyncController.php';
 
 use RadarPeru\Config\Database;
 use RadarPeru\Config\Env;
 use RadarPeru\Controllers\RadarController;
 use RadarPeru\Controllers\RouteController;
+use RadarPeru\Controllers\SyncController;
 use RadarPeru\Controllers\TrafficController;
 use RadarPeru\Helpers\Http;
 use RadarPeru\Services\Traffic\TrafficServiceFactory;
@@ -58,6 +60,7 @@ try {
 $radarController = new RadarController($db);
 $trafficController = new TrafficController($db, TrafficServiceFactory::create($db));
 $routeController = new RouteController($db);
+$syncController = new SyncController($db);
 
 // Enrutamiento REST
 if ($uriPath === '/api/radars' && $method === 'GET') {
@@ -86,6 +89,10 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $routeController->index();
 } elseif ($uriPath === '/api/routes' && $method === 'POST') {
     $routeController->store();
+} elseif ($uriPath === '/api/sync/profile' && $method === 'GET') {
+    $syncController->getProfile();
+} elseif ($uriPath === '/api/sync/profile' && ($method === 'POST' || $method === 'PUT')) {
+    $syncController->upsertProfile();
 } else {
     Http::error('Ruta no encontrada.', 404, ['path' => $uriPath, 'method' => $method]);
 }

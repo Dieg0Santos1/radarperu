@@ -26,33 +26,57 @@ import RadarMap from './components/RadarMap';
 import NavigationHud from './components/NavigationHud';
 import ReportModal from './components/ReportModal';
 import UserMenuDropdown from './components/UserMenuDropdown';
+import PermissionsModal from './components/PermissionsModal';
 import {
   confirmRadar,
   createRadar,
   createTrafficIncident,
   fetchRadars,
+  fetchSyncProfile,
   fetchTrafficIncidents,
   fetchTrafficStatus,
   reportRemovedRadar,
   saveRoute,
+  saveSyncProfile,
   updateRadarLocation,
   uploadRadarPhoto,
 } from './services/api';
 import {
   fetchDrivingRoute,
+  fetchRoadSpeedLimit,
   findClosestStepIndex,
   findNearestRadar,
+  findUpcomingRadarOnPath,
   formatDistance,
   haversineMeters,
+  inferSpeedLimitFromRoad,
   searchPlacesPeru,
 } from './services/navigation';
 import {
   addVisitToTimeline,
+  clearGmailAccount,
   clearVisitTimeline,
+  loadGmailAccount,
   loadSavedPlaces,
   loadVisitTimeline,
+  mergeCloudAndLocalPlaces,
   persistSavedPlaces,
+  persistTimeline,
+  saveGmailAccount,
 } from './services/placesStorage';
+import {
+  checkAllPermissions,
+  hasPromptedPermissions,
+  markPermissionsPrompted,
+  requestAudioPermission,
+  requestCameraPermission,
+  requestGpsPermission,
+} from './services/permissions';
+import {
+  formatStepForVoice,
+  speakSpanish,
+  unlockVoiceGuidance,
+} from './services/voice';
 
 const LIMA_CENTER = { lat: -12.046374, lng: -77.042793, label: 'Centro de Lima' };
 
@@ -78,7 +102,12 @@ export default function App() {
   const [userPosition, setUserPosition] = useState(null);
   const watchIdRef = useRef(null);
   const lastWarnedRadarRef = useRef(null);
+  const alertDismissTimerRef = useRef(null);
   const lastSpeedAlertAtRef = useRef(0);
+  const lastSpokenStepRef = useRef('');
+  const [activeRadarAlert, setActiveRadarAlert] = useState(null);
+  const [roadSpeedInfo, setRoadSpeedInfo] = useState(null);
+  const lastRoadLookupRef = useRef({ lat: null, lng: null, at: 0 });
 
   // Planificador: punto de salida (origen) y punto de llegada (destino)
   const [originQuery, setOriginQuery] = useState('');
@@ -107,6 +136,16 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [savedPlaces, setSavedPlaces] = useState(() => loadSavedPlaces());
   const [timeline, setTimeline] = useState(() => loadVisitTimeline());
+  const [gmailAccount, setGmailAccount] = useState(() => loadGmailAccount());
+  const [syncingPlaces, setSyncingPlaces] = useState(false);
+  const skipAutoSyncRef = useRef(true);
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [permStatuses, setPermStatuses] = useState({
+    gps: 'prompt',
+    camera: 'prompt',
+    audio: 'prompt',
+  });
+  const [permBusyKey, setPermBusyKey] = useState('');
   const [pickingPlaceId, setPickingPlaceId] = useState(null);
   const [toast, setToast] = useState('');
 
@@ -132,6 +171,240 @@ export default function App() {
     const timer = setInterval(loadData, 30000);
     return () => clearInterval(timer);
   }, [loadData]);
+
+  // Verificar permisos del dispositivo (GPS, Cámara y Audio) al iniciar
+  useEffect(() => {
+    let active = true;
+    checkAllPermissions().then((statuses) => {
+      if (!active) return;
+      setPermStatuses(statuses);
+      const needsPrompt =
+        statuses.gps !== 'granted' ||
+        statuses.camera !== 'granted' ||
+        statuses.audio !== 'granted';
+      if (needsPrompt && !hasPromptedPermissions()) {
+        setPermissionsOpen(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Descargar sitios y cronología sincronizados al iniciar si hay correo Gmail vinculado
+  useEffect(() => {
+    if (!gmailAccount?.email) {
+      skipAutoSyncRef.current = false;
+      return;
+    }
+    let active = true;
+    setSyncingPlaces(true);
+    fetchSyncProfile(gmailAccount.email)
+      .then((res) => {
+        if (!active || !res?.ok) return;
+        const cloudPlaces = res.profile?.saved_places || [];
+        const cloudTimeline = res.profile?.timeline || [];
+        if (res.exists && cloudPlaces.length) {
+          const merged = mergeCloudAndLocalPlaces(cloudPlaces, loadSavedPlaces());
+          skipAutoSyncRef.current = true;
+          setSavedPlaces(merged);
+          persistSavedPlaces(merged);
+        }
+        if (res.exists && cloudTimeline.length) {
+          skipAutoSyncRef.current = true;
+          setTimeline(cloudTimeline);
+          persistTimeline(cloudTimeline);
+        }
+        const updatedAcc = saveGmailAccount({
+          ...gmailAccount,
+          lastSyncedAt: new Date().toISOString(),
+        });
+        if (updatedAcc) setGmailAccount(updatedAcc);
+      })
+      .catch(() => {
+        // En modo offline se mantienen los datos locales
+      })
+      .finally(() => {
+        if (active) {
+          setSyncingPlaces(false);
+          setTimeout(() => {
+            skipAutoSyncRef.current = false;
+          }, 150);
+        }
+      });
+    return () => {
+      active = false;
+    };
+    // Solo al montar o cambiar de cuenta vinculada
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gmailAccount?.email]);
+
+  // Sincronizar automáticamente Casa, Trabajo y Favoritos con el correo Gmail vinculado
+  useEffect(() => {
+    if (skipAutoSyncRef.current || !gmailAccount?.email) return;
+    const timer = setTimeout(() => {
+      setSyncingPlaces(true);
+      saveSyncProfile({
+        email: gmailAccount.email,
+        display_name: gmailAccount.displayName || null,
+        saved_places: savedPlaces,
+        timeline,
+      })
+        .then(() => {
+          const updatedAcc = saveGmailAccount({
+            ...gmailAccount,
+            lastSyncedAt: new Date().toISOString(),
+          });
+          if (updatedAcc) setGmailAccount(updatedAcc);
+        })
+        .catch((err) => {
+          if (!offlineMode) {
+            showToast(`Error al guardar en la nube: ${err?.message || 'servidor no disponible'}`);
+          }
+        })
+        .finally(() => setSyncingPlaces(false));
+    }, 600);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedPlaces, timeline]);
+
+  const handleConnectGmail = async (email) => {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail.includes('@')) {
+      showToast('Ingresa un correo Gmail válido');
+      return;
+    }
+
+    setSyncingPlaces(true);
+    try {
+      const res = await fetchSyncProfile(cleanEmail);
+      const cloudPlaces = res?.profile?.saved_places || [];
+      const cloudTimeline = res?.profile?.timeline || [];
+      const mergedPlaces = mergeCloudAndLocalPlaces(cloudPlaces, savedPlaces);
+      const mergedTimeline = cloudTimeline.length ? cloudTimeline : timeline;
+
+      skipAutoSyncRef.current = true;
+      setSavedPlaces(mergedPlaces);
+      persistSavedPlaces(mergedPlaces);
+      setTimeline(mergedTimeline);
+      persistTimeline(mergedTimeline);
+
+      await saveSyncProfile({
+        email: cleanEmail,
+        saved_places: mergedPlaces,
+        timeline: mergedTimeline,
+      });
+
+      const acc = saveGmailAccount({
+        email: cleanEmail,
+        lastSyncedAt: new Date().toISOString(),
+      });
+      setGmailAccount(acc);
+      showToast(`Sincronizado con ${cleanEmail}`);
+    } catch {
+      const acc = saveGmailAccount({ email: cleanEmail });
+      setGmailAccount(acc);
+      showToast('Correo vinculado localmente (se sincronizará al conectar con el servidor)');
+    } finally {
+      setSyncingPlaces(false);
+      setTimeout(() => {
+        skipAutoSyncRef.current = false;
+      }, 150);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    if (!gmailAccount?.email) return;
+    setSyncingPlaces(true);
+    try {
+      const res = await fetchSyncProfile(gmailAccount.email);
+      const mergedPlaces = mergeCloudAndLocalPlaces(
+        res?.profile?.saved_places || [],
+        savedPlaces
+      );
+      skipAutoSyncRef.current = true;
+      setSavedPlaces(mergedPlaces);
+      persistSavedPlaces(mergedPlaces);
+
+      await saveSyncProfile({
+        email: gmailAccount.email,
+        saved_places: mergedPlaces,
+        timeline,
+      });
+      const acc = saveGmailAccount({
+        ...gmailAccount,
+        lastSyncedAt: new Date().toISOString(),
+      });
+      setGmailAccount(acc);
+      showToast('Casa, Trabajo y sitios sincronizados');
+    } catch (err) {
+      showToast(`No se pudo sincronizar: ${err?.message || 'error de conexión'}`);
+    } finally {
+      setSyncingPlaces(false);
+      setTimeout(() => {
+        skipAutoSyncRef.current = false;
+      }, 150);
+    }
+  };
+
+  const handleDisconnectGmail = () => {
+    clearGmailAccount();
+    setGmailAccount(null);
+    showToast('Correo desvinculado de este dispositivo');
+  };
+
+  const handleRequestGps = async () => {
+    setPermBusyKey('gps');
+    const res = await requestGpsPermission();
+    setPermStatuses((prev) => ({ ...prev, gps: res.status }));
+    if (res.coords) {
+      setUserPosition(res.coords);
+    }
+    setPermBusyKey('');
+    if (res.status === 'granted') {
+      showToast('Permiso de ubicación GPS activado');
+    }
+  };
+
+  const handleRequestCamera = async () => {
+    setPermBusyKey('camera');
+    const status = await requestCameraPermission();
+    setPermStatuses((prev) => ({ ...prev, camera: status }));
+    setPermBusyKey('');
+    if (status === 'granted') {
+      showToast('Permiso de cámara activado');
+    }
+  };
+
+  const handleRequestAudio = async () => {
+    setPermBusyKey('audio');
+    const status = await requestAudioPermission();
+    setPermStatuses((prev) => ({ ...prev, audio: status }));
+    setPermBusyKey('');
+    if (status === 'granted') {
+      showToast('Permiso de audio y micrófono activado');
+    }
+  };
+
+  const handleRequestAllPermissions = async () => {
+    setPermBusyKey('all');
+    const gpsRes = await requestGpsPermission();
+    if (gpsRes.coords) {
+      setUserPosition(gpsRes.coords);
+    }
+    const camStatus = await requestCameraPermission();
+    const audioStatus = await requestAudioPermission();
+
+    setPermStatuses({
+      gps: gpsRes.status,
+      camera: camStatus,
+      audio: audioStatus,
+    });
+    setPermBusyKey('');
+    markPermissionsPrompted();
+    showToast('Permisos actualizados');
+  };
 
   // Detectar si abrieron un enlace de ubicación compartida (?lat=...&lng=...)
   useEffect(() => {
@@ -193,40 +466,120 @@ export default function App() {
     [userPosition, radars]
   );
 
-  // Límite vigente: el del punto de control cercano (<= 1200 m) o 60 km/h vía urbana por defecto
+  // Consultar límite real de la vía en OpenStreetMap (Overpass) según posición GPS
+  useEffect(() => {
+    if (!gpsActive || !userPosition) {
+      if (!userPosition) setRoadSpeedInfo(null);
+      return;
+    }
+
+    const now = Date.now();
+    const prev = lastRoadLookupRef.current;
+    const movedMeters =
+      prev.lat !== null && prev.lng !== null
+        ? haversineMeters(prev.lat, prev.lng, userPosition.lat, userPosition.lng)
+        : Infinity;
+    const elapsedMs = now - prev.at;
+
+    if (prev.at > 0 && movedMeters < 250 && (elapsedMs < 15000 || movedMeters < 50)) {
+      return;
+    }
+
+    lastRoadLookupRef.current = { lat: userPosition.lat, lng: userPosition.lng, at: now };
+    const controller = new AbortController();
+
+    fetchRoadSpeedLimit(userPosition.lat, userPosition.lng, controller.signal)
+      .then((info) => {
+        if (info) setRoadSpeedInfo(info);
+      })
+      .catch(() => {
+        // Silencioso: si Overpass falla o se aborta, se usa el respaldo por nombre de vía
+      });
+
+    return () => controller.abort();
+  }, [gpsActive, userPosition]);
+
+  // Límite vigente: radar cercano (<= 1200 m) -> OSM maxspeed/vía -> nombre de vía en ruta -> 60 km/h
   const activeSpeedLimit = useMemo(() => {
     if (nearestRadar && nearestRadar.distanceMeters <= 1200 && nearestRadar.speed_limit_kmh) {
       return Number(nearestRadar.speed_limit_kmh);
     }
+    if (roadSpeedInfo?.speedLimit) {
+      return roadSpeedInfo.speedLimit;
+    }
+    const currentStepRoad = route?.steps?.[activeStepIdx]?.roadName;
+    if (currentStepRoad) {
+      return inferSpeedLimitFromRoad({ roadName: currentStepRoad });
+    }
     return 60;
-  }, [nearestRadar]);
+  }, [nearestRadar, roadSpeedInfo, route, activeStepIdx]);
+
+  // Radar a <= 300 m delante del vehículo en su misma vía (ida o regreso)
+  const upcomingRadar = useMemo(
+    () => findUpcomingRadarOnPath(userPosition, radars, 300),
+    [userPosition, radars]
+  );
 
   useEffect(() => {
-    if (!nearestRadar || nearestRadar.distanceMeters > 500) return;
-    if (lastWarnedRadarRef.current === nearestRadar.id) return;
+    if (!upcomingRadar) {
+      // Si se alejó más de 350 m del último radar avisado, permitir nuevo aviso al regreso
+      if (
+        lastWarnedRadarRef.current !== null &&
+        (!nearestRadar ||
+          nearestRadar.id !== lastWarnedRadarRef.current ||
+          nearestRadar.distanceMeters > 350)
+      ) {
+        lastWarnedRadarRef.current = null;
+      }
+      return;
+    }
 
-    lastWarnedRadarRef.current = nearestRadar.id;
+    if (lastWarnedRadarRef.current === upcomingRadar.id) {
+      // Actualizar distancia en vivo mientras el aviso siga visible
+      setActiveRadarAlert((prev) =>
+        prev && prev.id === upcomingRadar.id ? upcomingRadar : prev
+      );
+      return;
+    }
+
+    lastWarnedRadarRef.current = upcomingRadar.id;
+    setActiveRadarAlert(upcomingRadar);
+
+    if (alertDismissTimerRef.current) {
+      clearTimeout(alertDismissTimerRef.current);
+    }
+    alertDismissTimerRef.current = setTimeout(() => {
+      setActiveRadarAlert(null);
+      alertDismissTimerRef.current = null;
+    }, 30000);
+
     if (navigator.vibrate) {
       navigator.vibrate([180, 90, 180]);
     }
-    if (voiceAlerts && 'speechSynthesis' in window) {
+    if (voiceAlerts) {
       const typePrefix =
-        nearestRadar.type === 'red_light_camera'
+        upcomingRadar.type === 'red_light_camera'
           ? 'Cámara de semáforo'
-          : nearestRadar.type === 'police_control'
+          : upcomingRadar.type === 'police_control'
             ? 'Control policial'
             : 'Radar de velocidad';
-      const limitText = nearestRadar.speed_limit_kmh
-        ? ` Límite ${nearestRadar.speed_limit_kmh} kilómetros por hora.`
+      const limitText = upcomingRadar.speed_limit_kmh
+        ? ` Límite ${upcomingRadar.speed_limit_kmh} kilómetros por hora.`
         : '';
-      const utterance = new SpeechSynthesisUtterance(
-        `Atención, ${typePrefix}: ${nearestRadar.title} a ${nearestRadar.distanceMeters} metros.${limitText}`
+      speakSpanish(
+        `Atención, ${typePrefix}: ${upcomingRadar.title} a ${upcomingRadar.distanceMeters} metros.${limitText}`,
+        { interrupt: true }
       );
-      utterance.lang = 'es-PE';
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utterance);
     }
-  }, [nearestRadar, voiceAlerts]);
+  }, [upcomingRadar, nearestRadar, voiceAlerts]);
+
+  useEffect(() => {
+    return () => {
+      if (alertDismissTimerRef.current) {
+        clearTimeout(alertDismissTimerRef.current);
+      }
+    };
+  }, []);
 
   // Aviso por voz/vibración al superar el límite permitido (cooldown 12s)
   useEffect(() => {
@@ -241,14 +594,29 @@ export default function App() {
     if (navigator.vibrate) {
       navigator.vibrate([250, 100, 250]);
     }
-    if (voiceAlerts && 'speechSynthesis' in window) {
-      const utterance = new SpeechSynthesisUtterance(
+    if (voiceAlerts) {
+      speakSpanish(
         `Exceso de velocidad. El límite permitido es ${activeSpeedLimit} kilómetros por hora.`
       );
-      utterance.lang = 'es-PE';
-      window.speechSynthesis.speak(utterance);
     }
   }, [gpsActive, userPosition, activeSpeedLimit, voiceAlerts]);
+
+  // Guía por voz paso a paso al trazar ruta y al avanzar en cada maniobra
+  useEffect(() => {
+    if (!voiceAlerts || !route?.steps?.length) return;
+    const step = route.steps[activeStepIdx];
+    if (!step) return;
+
+    const routeSignature = `${route.distanceKm}-${route.durationMin}-${route.steps.length}`;
+    const stepKey = `${routeSignature}:${activeStepIdx}`;
+    if (lastSpokenStepRef.current === stepKey) return;
+    lastSpokenStepRef.current = stepKey;
+
+    const text = formatStepForVoice(step);
+    if (text) {
+      speakSpanish(text, { interrupt: activeStepIdx === 0 });
+    }
+  }, [route, activeStepIdx, voiceAlerts]);
 
   // Avance automático de indicaciones cuando el GPS está activo
   useEffect(() => {
@@ -306,6 +674,7 @@ export default function App() {
       return;
     }
 
+    unlockVoiceGuidance();
     setGpsActive(true);
     setFollowGps(true);
     watchIdRef.current = navigator.geolocation.watchPosition(
@@ -346,9 +715,26 @@ export default function App() {
     };
   }, []);
 
+  const resolveCurrentOrigin = useCallback(async () => {
+    if (userPosition) {
+      return { ...userPosition, label: userPosition.label || 'Mi ubicación actual' };
+    }
+    const gpsRes = await requestGpsPermission();
+    if (gpsRes.coords) {
+      const current = { ...gpsRes.coords, label: 'Mi ubicación actual' };
+      setUserPosition(current);
+      setPermStatuses((prev) => ({ ...prev, gps: 'granted' }));
+      return current;
+    }
+    showToast('No se pudo obtener tu GPS; usando Centro de Lima');
+    return LIMA_CENTER;
+  }, [userPosition, showToast]);
+
   const calculateRoute = useCallback(
     async (customOrigin, customDest) => {
-      const start = customOrigin || origin || userPosition || LIMA_CENTER;
+      unlockVoiceGuidance();
+      const hasTypedOrigin = Boolean(originQuery.trim()) && Boolean(origin);
+      const start = customOrigin || (hasTypedOrigin ? origin : await resolveCurrentOrigin());
       const end = customDest || destination;
       if (!end) {
         setRouteError('Selecciona un punto de llegada para trazar la ruta.');
@@ -359,7 +745,9 @@ export default function App() {
       try {
         const computed = await fetchDrivingRoute(start, end);
         setOrigin(start);
-        if (!originQuery) setOriginQuery(start.label || 'Punto de salida');
+        if (!originQuery.trim() || !customOrigin) {
+          setOriginQuery(start.label || 'Mi ubicación actual');
+        }
         setDestination(end);
         setRoute(computed);
         setActiveStepIdx(0);
@@ -369,7 +757,7 @@ export default function App() {
         showToast(`Ruta lista: ${computed.distanceKm} km (${computed.durationMin} min)`);
 
         saveRoute({
-          origin_label: start.label || 'Punto de salida',
+          origin_label: start.label || 'Mi ubicación actual',
           origin_lat: start.lat,
           origin_lng: start.lng,
           dest_label: end.label || 'Punto de llegada',
@@ -382,7 +770,7 @@ export default function App() {
         setRouteError(err.message);
       }
     },
-    [origin, destination, userPosition, originQuery, showToast]
+    [origin, destination, originQuery, resolveCurrentOrigin, showToast]
   );
 
   const handleSearchPlace = async (target, e) => {
@@ -422,7 +810,7 @@ export default function App() {
     setDestination(place);
     setDestQuery(place.label);
     setDestResults([]);
-    calculateRoute(origin || userPosition || LIMA_CENTER, place);
+    calculateRoute(originQuery.trim() && origin ? origin : null, place);
   };
 
   const handleSwapPoints = () => {
@@ -474,7 +862,7 @@ export default function App() {
       setDestQuery(picked.label);
       setDestResults([]);
       setMapPickTarget(null);
-      calculateRoute(origin || userPosition || LIMA_CENTER, picked);
+      calculateRoute(originQuery.trim() && origin ? origin : null, picked);
       return;
     }
 
@@ -507,11 +895,11 @@ export default function App() {
     setDestination(target);
     setDestQuery(target.label);
     setMenuOpen(false);
-    calculateRoute(origin || userPosition || LIMA_CENTER, target);
+    calculateRoute(originQuery.trim() && origin ? origin : null, target);
   };
 
-  const handleSavePlaceHere = (placeId) => {
-    const coords = userPosition || origin || LIMA_CENTER;
+  const handleSavePlaceHere = async (placeId) => {
+    const coords = userPosition || (originQuery.trim() && origin ? origin : await resolveCurrentOrigin());
     const updated = savedPlaces.map((p) =>
       p.id === placeId
         ? { ...p, lat: coords.lat, lng: coords.lng, label: p.name }
@@ -698,6 +1086,16 @@ export default function App() {
               savedPlaces={savedPlaces}
               timeline={timeline}
               currentCoords={userPosition || origin || LIMA_CENTER}
+              gmailAccount={gmailAccount}
+              syncing={syncingPlaces}
+              onConnectGmail={handleConnectGmail}
+              onSyncNow={handleSyncNow}
+              onDisconnectGmail={handleDisconnectGmail}
+              onOpenPermissions={() => {
+                setMenuOpen(false);
+                checkAllPermissions().then(setPermStatuses);
+                setPermissionsOpen(true);
+              }}
               onNavigateToPlace={handleNavigateToSavedPlace}
               onPickPlaceOnMap={(placeId) => {
                 setPickingPlaceId(placeId);
@@ -1015,7 +1413,7 @@ export default function App() {
         <NavigationHud
           gpsActive={gpsActive}
           userPosition={userPosition}
-          nearestRadar={nearestRadar}
+          radarAlert={activeRadarAlert}
           activeSpeedLimit={activeSpeedLimit}
           route={route}
           nextStep={route?.steps?.[activeStepIdx]}
@@ -1154,6 +1552,20 @@ export default function App() {
           onSubmitTraffic={handleCreateTraffic}
         />
       )}
+
+      <PermissionsModal
+        open={permissionsOpen}
+        statuses={permStatuses}
+        busyKey={permBusyKey}
+        onRequestGps={handleRequestGps}
+        onRequestCamera={handleRequestCamera}
+        onRequestAudio={handleRequestAudio}
+        onRequestAll={handleRequestAllPermissions}
+        onClose={() => {
+          markPermissionsPrompted();
+          setPermissionsOpen(false);
+        }}
+      />
     </div>
   );
 }

@@ -13,7 +13,7 @@ const CONTROL_LABELS = {
 export default function NavigationHud({
   gpsActive,
   userPosition,
-  nearestRadar,
+  radarAlert,
   activeSpeedLimit,
   route,
   nextStep,
@@ -24,10 +24,10 @@ export default function NavigationHud({
 }) {
   const speedKmh = userPosition?.speedKmh ?? 0;
   const isSpeeding = gpsActive && activeSpeedLimit > 0 && speedKmh > activeSpeedLimit;
-  const showControlCard = nearestRadar && nearestRadar.distanceMeters <= 1500;
-  const isUrgentControl = nearestRadar && nearestRadar.distanceMeters <= 500;
-  const proximityPct = showControlCard
-    ? Math.max(8, Math.min(100, Math.round(((1500 - nearestRadar.distanceMeters) / 1500) * 100)))
+  const showControlCard = Boolean(radarAlert);
+  const isUrgentControl = Boolean(radarAlert && radarAlert.distanceMeters <= 300);
+  const proximityPct = radarAlert
+    ? Math.max(8, Math.min(100, Math.round(((300 - radarAlert.distanceMeters) / 300) * 100)))
     : 0;
 
   return (
@@ -50,14 +50,14 @@ export default function NavigationHud({
           <div className="hud-alert-body">
             <div className="hud-alert-top">
               <strong>
-                {CONTROL_LABELS[nearestRadar.type] || 'Punto de control'} a{' '}
-                {formatDistance(nearestRadar.distanceMeters)}
+                {CONTROL_LABELS[radarAlert.type] || 'Punto de control'} a{' '}
+                {formatDistance(radarAlert.distanceMeters)}
               </strong>
-              {nearestRadar.speed_limit_kmh && (
-                <span className="hud-limit-chip">Máx {nearestRadar.speed_limit_kmh} km/h</span>
+              {radarAlert.speed_limit_kmh && (
+                <span className="hud-limit-chip">Máx {radarAlert.speed_limit_kmh} km/h</span>
               )}
             </div>
-            <span>{nearestRadar.title}</span>
+            <span>{radarAlert.title}</span>
             <div className="proximity-bar">
               <div className="proximity-fill" style={{ width: `${proximityPct}%` }} />
             </div>

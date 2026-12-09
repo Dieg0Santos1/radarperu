@@ -90,3 +90,17 @@ CREATE TABLE IF NOT EXISTS saved_routes (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_routes_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- Tabla: user_sync_profiles (Sincronización por correo Gmail entre dispositivos)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_sync_profiles (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  email VARCHAR(150) NOT NULL UNIQUE,
+  display_name VARCHAR(100) NULL,
+  saved_places_json LONGTEXT NOT NULL,
+  timeline_json LONGTEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_sync_email (email)
+) ENGINE=InnoDB;

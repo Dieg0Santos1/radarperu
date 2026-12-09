@@ -5,6 +5,7 @@
 
 const PLACES_KEY = 'radar_peru_saved_places_v1';
 const TIMELINE_KEY = 'radar_peru_visit_timeline_v1';
+const GMAIL_KEY = 'radar_peru_gmail_account_v1';
 
 const DEFAULT_PLACES = [
   {
@@ -80,5 +81,61 @@ export function addVisitToTimeline(entry) {
 export function clearVisitTimeline() {
   localStorage.removeItem(TIMELINE_KEY);
   return [];
+}
+
+export function persistTimeline(timeline) {
+  localStorage.setItem(TIMELINE_KEY, JSON.stringify((timeline || []).slice(0, 40)));
+}
+
+export function loadGmailAccount() {
+  try {
+    const raw = localStorage.getItem(GMAIL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.email ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGmailAccount(account) {
+  if (!account?.email) return null;
+  const normalized = {
+    email: String(account.email).trim().toLowerCase(),
+    displayName: account.displayName ? String(account.displayName).trim() : '',
+    lastSyncedAt: account.lastSyncedAt || null,
+  };
+  localStorage.setItem(GMAIL_KEY, JSON.stringify(normalized));
+  return normalized;
+}
+
+export function clearGmailAccount() {
+  localStorage.removeItem(GMAIL_KEY);
+}
+
+/**
+ * Combina sitios de la nube con los locales, priorizando coordenadas válidas
+ * y conservando favoritos personalizados de ambos dispositivos.
+ */
+export function mergeCloudAndLocalPlaces(cloudPlaces = [], localPlaces = DEFAULT_PLACES) {
+  const byId = new Map();
+
+  for (const item of DEFAULT_PLACES) {
+    byId.set(item.id, { ...item });
+  }
+  for (const item of localPlaces || []) {
+    if (item?.id) byId.set(item.id, { ...item });
+  }
+  for (const item of cloudPlaces || []) {
+    if (!item?.id) continue;
+    const existing = byId.get(item.id);
+    const cloudHasCoords = item.lat !== null && item.lng !== null;
+    const localHasCoords = existing && existing.lat !== null && existing.lng !== null;
+    if (!existing || cloudHasCoords || !localHasCoords) {
+      byId.set(item.id, { ...item });
+    }
+  }
+
+  return Array.from(byId.values());
 }
 

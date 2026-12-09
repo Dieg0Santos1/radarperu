@@ -1,13 +1,18 @@
 import { useState } from 'react';
 import {
   Briefcase,
+  Cloud,
   Clock,
   Copy,
   Home,
+  LogOut,
+  Mail,
   MapPin,
   Navigation,
   Plus,
+  RefreshCw,
   Share2,
+  ShieldCheck,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -35,6 +40,12 @@ export default function UserMenuDropdown({
   savedPlaces,
   timeline,
   currentCoords,
+  gmailAccount,
+  syncing = false,
+  onConnectGmail,
+  onSyncNow,
+  onDisconnectGmail,
+  onOpenPermissions,
   onNavigateToPlace,
   onPickPlaceOnMap,
   onSavePlaceHere,
@@ -46,6 +57,7 @@ export default function UserMenuDropdown({
 }) {
   const [activeTab, setActiveTab] = useState('places'); // 'places' | 'timeline' | 'share'
   const [newPlaceName, setNewPlaceName] = useState('');
+  const [emailInput, setEmailInput] = useState('');
 
   const shareUrl = currentCoords
     ? `${window.location.origin}/?lat=${Number(currentCoords.lat).toFixed(6)}&lng=${Number(currentCoords.lng).toFixed(6)}`
@@ -58,8 +70,75 @@ export default function UserMenuDropdown({
     setNewPlaceName('');
   };
 
+  const handleConnectEmail = (e) => {
+    e.preventDefault();
+    const cleaned = emailInput.trim().toLowerCase();
+    if (!cleaned) return;
+    onConnectGmail?.(cleaned);
+    setEmailInput('');
+  };
+
   return (
     <div className="dropdown-menu-card">
+      {/* Sincronización con correo Gmail */}
+      <div className="gmail-sync-box">
+        {gmailAccount?.email ? (
+          <div className="gmail-connected-row">
+            <div className="gmail-user-meta">
+              <Cloud size={15} className="gmail-cloud-ok" />
+              <div>
+                <strong>{gmailAccount.email}</strong>
+                <span>
+                  {syncing
+                    ? 'Sincronizando...'
+                    : gmailAccount.lastSyncedAt
+                      ? `Sincronizado ${formatVisitDate(gmailAccount.lastSyncedAt)}`
+                      : 'Sincronización activa (PC, celu y tablet)'}
+                </span>
+              </div>
+            </div>
+            <div className="gmail-actions">
+              <button
+                type="button"
+                className="mini-icon-btn"
+                onClick={onSyncNow}
+                disabled={syncing}
+                title="Sincronizar ahora"
+              >
+                <RefreshCw size={14} className={syncing ? 'spin' : ''} />
+              </button>
+              <button
+                type="button"
+                className="mini-icon-btn danger"
+                onClick={onDisconnectGmail}
+                title="Desvincular correo"
+              >
+                <LogOut size={14} />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleConnectEmail} className="gmail-connect-form">
+            <div className="gmail-connect-title">
+              <Mail size={14} />
+              <span>Sincroniza Casa y Trabajo con tu Gmail</span>
+            </div>
+            <div className="gmail-input-row">
+              <input
+                type="email"
+                required
+                placeholder="tucorreo@gmail.com"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+              />
+              <button type="submit" disabled={syncing}>
+                {syncing ? '...' : 'Conectar'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
       <div className="dropdown-tabs">
         <button
           type="button"
@@ -244,6 +323,16 @@ export default function UserMenuDropdown({
           >
             <Share2 size={16} />
             <span>Compartir por WhatsApp / App</span>
+          </button>
+        </div>
+      )}
+
+      {/* Acceso rápido a permisos de Cámara, GPS y Audio */}
+      {onOpenPermissions && (
+        <div className="dropdown-footer-perms">
+          <button type="button" className="btn-perms-trigger" onClick={onOpenPermissions}>
+            <ShieldCheck size={15} />
+            <span>Permisos: GPS, Cámara y Audio</span>
           </button>
         </div>
       )}

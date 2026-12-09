@@ -161,3 +161,15 @@ export async function saveRoute(routeData) {
     body: JSON.stringify(routeData),
   });
 }
+
+export async function fetchSyncProfile(email) {
+  const params = new URLSearchParams({ email: String(email || '').trim().toLowerCase() });
+  return request(`/sync/profile?${params.toString()}`);
+}
+
+export async function saveSyncProfile(payload) {
+  return request('/sync/profile', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
