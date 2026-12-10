@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RadarPeru\Controllers;
 
 use PDO;
+use RadarPeru\Config\Env;
 use RadarPeru\Helpers\Http;
 use RadarPeru\Services\Traffic\TrafficProviderInterface;
 
@@ -17,6 +18,22 @@ final class TrafficController
         private PDO $db,
         private TrafficProviderInterface $trafficService
     ) {
+        $this->ensureVoteColumns();
+    }
+
+    private function ensureVoteColumns(): void
+    {
+        try {
+            $cols = $this->db->query('SHOW COLUMNS FROM traffic_reports')->fetchAll(PDO::FETCH_COLUMN);
+            if (!in_array('confirmations', $cols, true)) {
+                $this->db->exec('ALTER TABLE traffic_reports ADD COLUMN confirmations INT UNSIGNED NOT NULL DEFAULT 1 AFTER description');
+            }
+            if (!in_array('reports_against', $cols, true)) {
+                $this->db->exec('ALTER TABLE traffic_reports ADD COLUMN reports_against INT UNSIGNED NOT NULL DEFAULT 0 AFTER confirmations');
+            }
+        } catch (\Throwable $e) {
+            // Si falta permiso ALTER, las columnas deben agregarse vía schema.sql
+        }
     }
 
     public function status(): void
@@ -85,9 +102,13 @@ final class TrafficController
         $category = in_array($body['category'] ?? '', $allowedCategories, true) ? $body['category'] : 'congestion';
         $severity = in_array($body['severity'] ?? '', $allowedSeverities, true) ? $body['severity'] : 'moderate';
 
+        $durationSql = in_array($category, ['road_closed', 'construction', 'detour'], true)
+            ? 'DATE_ADD(NOW(), INTERVAL 30 DAY)'
+            : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)';
+
         $stmt = $this->db->prepare(
-            'INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at)
-             VALUES ("community", :category, :severity, :lat, :lng, :road_name, :delay_seconds, :description, DATE_ADD(NOW(), INTERVAL 3 HOUR))'
+            "INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at)
+             VALUES (\"community\", :category, :severity, :lat, :lng, :road_name, :delay_seconds, :description, {$durationSql})"
         );
 
         $stmt->execute([
@@ -105,5 +126,203 @@ final class TrafficController
             'message' => 'Incidente de tráfico registrado.',
             'id' => (int) $this->db->lastInsertId(),
         ], 201);
+    }
+
+    public function confirmIncident(int $id): void
+    {
+        $stmt = $this->db->prepare(
+            'UPDATE traffic_reports
+             SET confirmations = confirmations + 1,
+                 reports_against = 0,
+                 expires_at = CASE
+                     WHEN category IN ("road_closed", "construction", "detour") THEN DATE_ADD(NOW(), INTERVAL 30 DAY)
+                     ELSE DATE_ADD(NOW(), INTERVAL 3 HOUR)
+                 END
+             WHERE id = :id AND source = "community"'
+        );
+        $stmt->execute([':id' => $id]);
+
+        if ($stmt->rowCount() === 0) {
+            Http::error('Incidente no encontrado.', 404);
+        }
+
+        Http::json([
+            'ok' => true,
+            'message' => 'Confirmado: se renovó la vigencia por 30 días más.',
+        ]);
+    }
+
+    public function clearIncident(int $id): void
+    {
+        $sel = $this->db->prepare('SELECT category, reports_against FROM traffic_reports WHERE id = :id AND source = "community" LIMIT 1');
+        $sel->execute([':id' => $id]);
+        $row = $sel->fetch();
+
+        if (!$row) {
+            Http::error('Incidente no encontrado o ya despejado.', 404);
+        }
+
+        $isLongTerm = in_array($row['category'], ['road_closed', 'construction', 'detour'], true);
+        $nextReports = ((int) ($row['reports_against'] ?? 0)) + 1;
+        $shouldRemove = !$isLongTerm || $nextReports >= 3;
+
+        $stmt = $this->db->prepare(
+            $shouldRemove
+                ? 'UPDATE traffic_reports SET reports_against = :rep, expires_at = NOW() WHERE id = :id'
+                : 'UPDATE traffic_reports SET reports_against = :rep WHERE id = :id'
+        );
+        $stmt->execute([':rep' => $nextReports, ':id' => $id]);
+
+        Http::json([
+            'ok' => true,
+            'removed' => $shouldRemove,
+            'reports_against' => $nextReports,
+            'message' => $shouldRemove
+                ? 'Incidente retirado del mapa.'
+                : "Reporte registrado ({$nextReports}/3 para retirar).",
+        ]);
+    }
+
+    public function searchPlaces(): void
+    {
+        $q = trim((string) ($_GET['q'] ?? ''));
+        if (mb_strlen($q) < 3) {
+            Http::json(['ok' => true, 'source' => 'none', 'data' => []]);
+        }
+
+        $apiKey = trim((string) Env::get('TOMTOM_API_KEY', ''));
+        if ($apiKey === '') {
+            Http::json(['ok' => true, 'source' => 'none', 'data' => []]);
+        }
+
+        $lat = isset($_GET['lat']) && is_numeric($_GET['lat']) ? (float) $_GET['lat'] : -12.046374;
+        $lng = isset($_GET['lng']) && is_numeric($_GET['lng']) ? (float) $_GET['lng'] : -77.042793;
+
+        // Caché de 24 h por búsqueda y zona para cuidar la cuota diaria de TomTom (autocompletado)
+        $cacheFile = sys_get_temp_dir() . '/radarperu_geo_'
+            . md5(mb_strtolower($q) . '|' . round($lat, 2) . '|' . round($lng, 2)) . '.json';
+        if (is_file($cacheFile) && (time() - (int) filemtime($cacheFile)) < 86400) {
+            $cached = json_decode((string) @file_get_contents($cacheFile), true);
+            if (is_array($cached)) {
+                Http::json(['ok' => true, 'source' => 'tomtom-cache', 'data' => $cached]);
+            }
+        }
+
+        $url = 'https://api.tomtom.com/search/2/search/' . rawurlencode($q) . '.json?' . http_build_query([
+            'countrySet' => 'PE',
+            'limit' => '6',
+            'language' => 'es-ES',
+            'typeahead' => 'true',
+            'idxSet' => 'POI,PAD,Addr,Str,Geo',
+            'lat' => $lat,
+            'lon' => $lng,
+            'key' => $apiKey,
+        ]);
+
+        $raw = null;
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 6,
+                CURLOPT_SSL_VERIFYPEER => true,
+            ]);
+            $res = curl_exec($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            if ($res !== false && $code >= 200 && $code < 300) {
+                $raw = $res;
+            }
+        } else {
+            $ctx = stream_context_create(['http' => ['timeout' => 6]]);
+            $res = @file_get_contents($url, false, $ctx);
+            if ($res !== false) {
+                $raw = $res;
+            }
+        }
+
+        if ($raw === null) {
+            Http::json(['ok' => true, 'source' => 'none', 'data' => []]);
+        }
+
+        $decoded = json_decode($raw, true);
+        $items = [];
+        foreach ($decoded['results'] ?? [] as $idx => $r) {
+            $pos = $r['position'] ?? null;
+            if (!isset($pos['lat'], $pos['lon'])) {
+                continue;
+            }
+            $poiName = $r['poi']['name'] ?? '';
+            $addr = $r['address']['freeformAddress'] ?? '';
+            $label = $poiName !== '' && $addr !== '' ? "{$poiName} — {$addr}" : ($addr ?: $poiName ?: $q);
+            $items[] = [
+                'id' => 'tt-' . ($r['id'] ?? $idx),
+                'label' => $label,
+                'lat' => (float) $pos['lat'],
+                'lng' => (float) $pos['lon'],
+            ];
+        }
+
+        if ($items !== []) {
+            @file_put_contents($cacheFile, json_encode($items, JSON_UNESCAPED_UNICODE));
+        }
+
+        Http::json([
+            'ok' => true,
+            'source' => 'tomtom',
+            'data' => $items,
+        ]);
+    }
+
+    /**
+     * Proxy seguro de teselas de flujo vehicular en vivo de TomTom (verde/ámbar/rojo en todas las vías).
+     */
+    public function flowTile(int $z, int $x, int $y): void
+    {
+        $apiKey = trim((string) Env::get('TOMTOM_API_KEY', ''));
+        if ($apiKey === '' || $z < 5 || $z > 19) {
+            http_response_code(204);
+            exit;
+        }
+
+        $url = sprintf(
+            'https://api.tomtom.com/traffic/map/4/tile/flow/relative0/%d/%d/%d.png?tileSize=256&thickness=8&key=%s',
+            $z,
+            $x,
+            $y,
+            rawurlencode($apiKey)
+        );
+
+        $png = null;
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 5,
+                CURLOPT_SSL_VERIFYPEER => true,
+            ]);
+            $res = curl_exec($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            if ($res !== false && $code === 200) {
+                $png = $res;
+            }
+        } else {
+            $ctx = stream_context_create(['http' => ['timeout' => 5]]);
+            $res = @file_get_contents($url, false, $ctx);
+            if ($res !== false) {
+                $png = $res;
+            }
+        }
+
+        if ($png === null) {
+            http_response_code(204);
+            exit;
+        }
+
+        header('Content-Type: image/png');
+        header('Cache-Control: public, max-age=120');
+        echo $png;
+        exit;
     }
 }

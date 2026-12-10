@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS traffic_reports (
   road_name VARCHAR(160) NULL,
   delay_seconds INT UNSIGNED NOT NULL DEFAULT 0,
   description VARCHAR(255) NOT NULL,
+  confirmations INT UNSIGNED NOT NULL DEFAULT 1,
+  reports_against INT UNSIGNED NOT NULL DEFAULT 0,
   expires_at TIMESTAMP NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_traffic_coords (latitude, longitude),
@@ -103,4 +105,104 @@ CREATE TABLE IF NOT EXISTS user_sync_profiles (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_sync_email (email)
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- Tabla: device_sessions (Telemetría de celulares/dispositivos activos y permisos)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS device_sessions (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  device_id VARCHAR(64) NOT NULL UNIQUE,
+  email VARCHAR(150) NULL,
+  device_type ENUM('mobile', 'tablet', 'desktop') NOT NULL DEFAULT 'mobile',
+  platform VARCHAR(80) NULL,
+  user_agent VARCHAR(255) NULL,
+  perm_gps VARCHAR(20) NOT NULL DEFAULT 'prompt',
+  perm_camera VARCHAR(20) NOT NULL DEFAULT 'prompt',
+  perm_audio VARCHAR(20) NOT NULL DEFAULT 'prompt',
+  gps_active TINYINT(1) NOT NULL DEFAULT 0,
+  latitude DECIMAL(10, 7) NULL,
+  longitude DECIMAL(10, 7) NULL,
+  speed_kmh SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_device_last_seen (last_seen_at),
+  INDEX idx_device_email (email)
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- Tabla: gps_track_points (Trazas reales de conductores para aprender vías y velocidades)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS gps_track_points (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  device_id VARCHAR(64) NOT NULL,
+  email VARCHAR(150) NULL,
+  latitude DECIMAL(10, 7) NOT NULL,
+  longitude DECIMAL(10, 7) NOT NULL,
+  speed_kmh SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  heading SMALLINT UNSIGNED NULL,
+  accuracy SMALLINT UNSIGNED NULL,
+  recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_tracks_coords (latitude, longitude),
+  INDEX idx_tracks_device_time (device_id, recorded_at),
+  INDEX idx_tracks_recorded (recorded_at)
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- Tabla: learned_routes (Algoritmo de aprendizaje de rutas preferidas del conductor)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS learned_routes (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  email VARCHAR(150) NULL,
+  origin_lat DECIMAL(10, 7) NOT NULL,
+  origin_lng DECIMAL(10, 7) NOT NULL,
+  dest_lat DECIMAL(10, 7) NOT NULL,
+  dest_lng DECIMAL(10, 7) NOT NULL,
+  mid_lat DECIMAL(10, 7) NOT NULL,
+  mid_lng DECIMAL(10, 7) NOT NULL,
+  waypoints_json TEXT NOT NULL,
+  distance_km DECIMAL(8, 2) NULL,
+  avg_duration_min SMALLINT UNSIGNED NULL,
+  times_driven INT UNSIGNED NOT NULL DEFAULT 1,
+  last_driven_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_learned_od (origin_lat, origin_lng, dest_lat, dest_lng),
+  INDEX idx_learned_email (email)
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- Tabla: voice_reports (Reportes por voz/audio manos libres para revisión en /admin)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS voice_reports (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  device_id VARCHAR(64) NULL,
+  email VARCHAR(150) NULL,
+  latitude DECIMAL(10, 7) NOT NULL,
+  longitude DECIMAL(10, 7) NOT NULL,
+  speed_kmh SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  heading SMALLINT UNSIGNED NULL,
+  suggested_type VARCHAR(40) NOT NULL DEFAULT 'speed_camera',
+  suggested_speed_limit SMALLINT UNSIGNED NULL,
+  transcript TEXT NULL,
+  audio_url VARCHAR(255) NULL,
+  status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_voice_status_created (status, created_at)
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- Tabla: trip_ratings (Calificaciones de 1 a 5 estrellas al finalizar cada viaje)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS trip_ratings (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  device_id VARCHAR(64) NULL,
+  email VARCHAR(150) NULL,
+  rating TINYINT UNSIGNED NOT NULL,
+  comment VARCHAR(255) NULL,
+  destination_label VARCHAR(180) NULL,
+  distance_km DECIMAL(6, 2) NULL,
+  travel_mode VARCHAR(20) NOT NULL DEFAULT 'car',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_ratings_created (created_at),
+  INDEX idx_ratings_score (rating)
 ) ENGINE=InnoDB;

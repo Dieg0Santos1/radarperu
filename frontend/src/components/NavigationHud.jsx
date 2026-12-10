@@ -10,12 +10,26 @@ const CONTROL_LABELS = {
   hazard: '⚠️ Peligro vial',
 };
 
+const TRAFFIC_ALERT_LABELS = {
+  road_closed: '⛔ Vía cerrada',
+  accident: '💥 Accidente en la vía',
+  construction: '🚧 Obras en la pista',
+  detour: '↪️ Desvío en la ruta',
+  broken_vehicle: '🔧 Vehículo averiado',
+  congestion: '🚗 Congestión vehicular',
+  weather: '🌧️ Clima adverso',
+};
+
 export default function NavigationHud({
   gpsActive,
   userPosition,
   radarAlert,
+  trafficAlert,
   activeSpeedLimit,
   route,
+  tripActive = false,
+  onStartTrip,
+  onStopTrip,
   nextStep,
   stepIndex = 0,
   totalSteps = 0,
@@ -65,6 +79,22 @@ export default function NavigationHud({
         </div>
       )}
 
+      {/* Alerta de incidente de tráfico / vía cerrada sobre la ruta marcada */}
+      {trafficAlert && (
+        <div className="hud-alert upcoming" role="alert">
+          <AlertTriangle size={22} />
+          <div className="hud-alert-body">
+            <div className="hud-alert-top">
+              <strong>
+                {TRAFFIC_ALERT_LABELS[trafficAlert.category] || '⚠️ Altercado en la ruta'} a{' '}
+                {formatDistance(trafficAlert.distanceMeters)}
+              </strong>
+            </div>
+            <span>{trafficAlert.description || trafficAlert.road_name || 'Precaución en tu ruta'}</span>
+          </div>
+        </div>
+      )}
+
       {/* Indicaciones de ruta */}
       {route && (
         <div className="hud-route-bar">
@@ -85,6 +115,12 @@ export default function NavigationHud({
               <span>{route.distanceKm} km</span>
               <span>•</span>
               <span>{route.durationMin} min</span>
+              {route.etaText && (
+                <>
+                  <span>•</span>
+                  <span>Llegas {route.etaText}</span>
+                </>
+              )}
             </div>
 
             {totalSteps > 1 && (
@@ -111,6 +147,21 @@ export default function NavigationHud({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {route && (onStartTrip || onStopTrip) && (
+        <div className="hud-trip-cta">
+          {!tripActive ? (
+            <button type="button" className="btn-hud-start-trip" onClick={onStartTrip}>
+              <Navigation size={16} />
+              <span>Iniciar viaje</span>
+            </button>
+          ) : (
+            <button type="button" className="btn-hud-stop-trip" onClick={onStopTrip}>
+              <span>Viaje en curso • Pausar</span>
+            </button>
+          )}
         </div>
       )}
 

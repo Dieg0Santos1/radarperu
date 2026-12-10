@@ -25,7 +25,10 @@ INSERT INTO radars (title, type, latitude, longitude, speed_limit_kmh, direction
 
 INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at) VALUES
   ('community', 'congestion', 'high', -12.0897500, -77.0051200, 'Av. Javier Prado Este', 720, 'Congestión intensa altura Trébol de Javier Prado.', DATE_ADD(NOW(), INTERVAL 4 HOUR)),
-  ('community', 'construction', 'moderate', -12.0631000, -77.0372000, 'Av. Garcilaso de la Vega', 420, 'Reducción de carril por obras viales.', DATE_ADD(NOW(), INTERVAL 12 HOUR));
+  ('community', 'construction', 'moderate', -12.0631000, -77.0372000, 'Av. Garcilaso de la Vega', 420, 'Reducción de carril por obras viales.', DATE_ADD(NOW(), INTERVAL 12 HOUR)),
+  ('community', 'road_closed', 'critical', -12.0112000, -77.0816000, 'Av. Universitaria / Angélica Gamarra', 900, 'Vía cerrada en Av. Universitaria desde Angélica Gamarra hasta José Granda.', DATE_ADD(NOW(), INTERVAL 30 DAY)),
+  ('community', 'road_closed', 'critical', -12.0165000, -77.0793000, 'Av. Universitaria / Tomás Valle', 900, 'Vía cerrada en Av. Universitaria (tramo Tomás Valle).', DATE_ADD(NOW(), INTERVAL 30 DAY)),
+  ('community', 'road_closed', 'critical', -12.0258000, -77.0754000, 'Av. Universitaria / José Granda', 900, 'Vía cerrada en Av. Universitaria hasta José Granda.', DATE_ADD(NOW(), INTERVAL 30 DAY));
 
 INSERT INTO saved_routes (user_id, name, origin_label, origin_lat, origin_lng, dest_label, dest_lat, dest_lng, distance_km, duration_min) VALUES
   (2, 'Centro de Lima a Miraflores', 'Plaza San Martín, Lima', -12.0515800, -77.0346500, 'Parque Kennedy, Miraflores', -12.1219000, -77.0305000, 8.90, 24);

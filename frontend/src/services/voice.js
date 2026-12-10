@@ -1,7 +1,9 @@
 /**
- * Guía de voz en español (Web Speech API) con desbloqueo para móviles
- * y selección automática de voz en español disponible.
+ * Guía de voz en español (Web Speech API) con desbloqueo para móviles,
+ * selección de voz en español y avisos anticipados antes de cada giro.
  */
+
+let speakTimer = null;
 
 function pickSpanishVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -22,6 +24,8 @@ export function unlockVoiceGuidance() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.resume();
+    // Cargar lista de voces en móviles desde el primer toque
+    window.speechSynthesis.getVoices();
   } catch {
     // ignorar si el navegador no lo permite aún
   }
@@ -32,27 +36,41 @@ export function speakSpanish(text, { interrupt = false } = {}) {
     return;
   }
 
+  const runSpeak = () => {
+    try {
+      window.speechSynthesis.resume();
+      const utterance = new SpeechSynthesisUtterance(text);
+      const voice = pickSpanishVoice();
+      if (voice) {
+        utterance.voice = voice;
+        utterance.lang = voice.lang;
+      } else {
+        utterance.lang = 'es-PE';
+      }
+      utterance.rate = 1.02;
+      utterance.pitch = 1.0;
+      utterance.volume = 1.0;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // silencioso si el dispositivo bloquea síntesis de voz
+    }
+  };
+
   try {
+    if (speakTimer) {
+      clearTimeout(speakTimer);
+      speakTimer = null;
+    }
+
     if (interrupt) {
       window.speechSynthesis.cancel();
-    }
-    window.speechSynthesis.resume();
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voice = pickSpanishVoice();
-    if (voice) {
-      utterance.voice = voice;
-      utterance.lang = voice.lang;
+      // Pequeña pausa de 60 ms para evitar que Android Chrome silencie el nuevo audio tras cancel()
+      speakTimer = setTimeout(runSpeak, 60);
     } else {
-      utterance.lang = 'es-PE';
+      runSpeak();
     }
-    utterance.rate = 1.02;
-    utterance.pitch = 1.0;
-    utterance.volume = 1.0;
-
-    window.speechSynthesis.speak(utterance);
   } catch {
-    // silencioso si el dispositivo bloquea síntesis de voz
+    // silencioso
   }
 }
 
@@ -69,4 +87,16 @@ export function formatStepForVoice(step) {
     return `En ${Math.round(step.distanceMeters)} metros, ${step.instruction}.`;
   }
   return `${step.instruction}.`;
+}
+
+export function formatApproachVoice(step, distanceMeters, stage) {
+  if (!step?.instruction) return '';
+  if (step.maneuverType === 'arrive' || stage === 'arrive') {
+    return 'Has llegado a tu destino.';
+  }
+  if (stage === 'now') {
+    return `Ahora, ${step.instruction}.`;
+  }
+  const rounded = Math.max(50, Math.round(distanceMeters / 10) * 10);
+  return `En ${rounded} metros, ${step.instruction}.`;
 }

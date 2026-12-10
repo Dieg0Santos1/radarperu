@@ -33,7 +33,12 @@ final class RadarController
 
         $sql = 'SELECT id, title, type, latitude, longitude, speed_limit_kmh, direction_deg, department, road_name, description, photo_url, status, verification_status, confirmations, reports_against, last_seen_at, created_at
                 FROM radars
-                WHERE status = "active"';
+                WHERE status = "active"
+                  AND verification_status <> "removed"
+                  AND (
+                    type NOT IN ("police_control", "mobile_radar", "hazard")
+                    OR COALESCE(last_seen_at, created_at) >= DATE_SUB(NOW(), INTERVAL 2 HOUR)
+                  )';
         $params = [];
 
         if (is_string($type) && in_array($type, self::VALID_TYPES, true)) {
@@ -57,7 +62,7 @@ final class RadarController
             }
         }
 
-        $sql .= ' ORDER BY confirmations DESC, id DESC LIMIT 300';
+        $sql .= ' ORDER BY confirmations DESC, id DESC LIMIT 1000';
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
@@ -148,8 +153,14 @@ final class RadarController
             'UPDATE radars
              SET reports_against = reports_against + 1,
                  verification_status = CASE
+                     WHEN type IN ("police_control", "mobile_radar", "hazard") THEN "removed"
                      WHEN reports_against + 1 >= 3 THEN "removed"
                      ELSE verification_status
+                 END,
+                 status = CASE
+                     WHEN type IN ("police_control", "mobile_radar", "hazard") THEN "inactive"
+                     WHEN reports_against + 1 >= 3 THEN "inactive"
+                     ELSE status
                  END
              WHERE id = :id AND status = "active"'
         );
@@ -159,7 +170,7 @@ final class RadarController
             Http::error('Radar no encontrado.', 404);
         }
 
-        Http::json(['ok' => true, 'message' => 'Reporte de cámara retirada registrado.']);
+        Http::json(['ok' => true, 'message' => 'Reporte de retiro registrado.']);
     }
 
     public function uploadPhoto(int $id): void

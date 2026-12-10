@@ -61,6 +61,25 @@ const userGpsIcon = L.divIcon({
   iconAnchor: [12, 12],
 });
 
+function createUserCarIcon(angleDeg = 0) {
+  const safeAngle = Number.isFinite(angleDeg) ? Math.round(angleDeg) : 0;
+  return L.divIcon({
+    className: 'custom-gps-icon',
+    html: `<div class="gps-car-wrap" style="transform: rotate(${safeAngle}deg)">
+      <div class="gps-pulse"></div>
+      <svg viewBox="0 0 40 40" width="34" height="34" class="gps-car-svg" aria-hidden="true">
+        <rect x="10" y="4" width="20" height="32" rx="7" fill="#2563eb" stroke="#ffffff" stroke-width="2.4"/>
+        <rect x="13" y="9" width="14" height="8" rx="2.5" fill="#bae6fd"/>
+        <rect x="14" y="24" width="12" height="5" rx="2" fill="#93c5fd"/>
+        <rect x="12" y="3.5" width="4" height="2" rx="1" fill="#fde047"/>
+        <rect x="24" y="3.5" width="4" height="2" rx="1" fill="#fde047"/>
+      </svg>
+    </div>`,
+    iconSize: [38, 38],
+    iconAnchor: [19, 19],
+  });
+}
+
 const originIcon = L.divIcon({
   className: 'custom-origin-icon',
   html: `<div class="origin-pin">A</div>`,
@@ -85,6 +104,16 @@ const TRAFFIC_META = {
   weather: { label: 'Clima adverso', color: '#0284c7', badge: '🌧️' },
 };
 
+function createRouteLabelIcon(durationMin, distanceKm, isSelected, travelMode = 'driving') {
+  const modeIcon = travelMode === 'bus' ? '🚌' : travelMode === 'walking' ? '🚶' : '🚗';
+  return L.divIcon({
+    className: 'custom-route-badge',
+    html: `<div class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeIcon} ${durationMin} min</strong><span>${distanceKm} km</span></div>`,
+    iconSize: [96, 36],
+    iconAnchor: [48, 18],
+  });
+}
+
 function createTrafficIcon(category) {
   const meta = TRAFFIC_META[category] || TRAFFIC_META.congestion;
   return L.divIcon({
@@ -96,22 +125,48 @@ function createTrafficIcon(category) {
   });
 }
 
-function MapController({ center, followGps, routePolyline, bearing, onBearingChange, onZoomChange }) {
+function MapController({
+  center,
+  followGps,
+  drivingView,
+  tripActive,
+  routePolyline,
+  bearing,
+  onBearingChange,
+  onZoomChange,
+}) {
   const map = useMap();
 
   useEffect(() => {
     if (followGps && center) {
-      map.flyTo([center.lat, center.lng], Math.max(map.getZoom(), 15), {
-        duration: 0.6,
-      });
+      let targetLat = center.lat;
+      let targetLng = center.lng;
+
+      // En modo conducción/viaje, desplazar la cámara ~65 m adelante para ver más ruta y ubicar el auto abajo
+      if ((drivingView || tripActive) && typeof center.heading === 'number' && !Number.isNaN(center.heading)) {
+        const rad = (center.heading * Math.PI) / 180;
+        const offsetMeters = tripActive ? 65 : 85;
+        targetLat += (Math.cos(rad) * offsetMeters) / 111320;
+        targetLng +=
+          (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((center.lat * Math.PI) / 180));
+      }
+
+      const desiredZoom = tripActive ? 18 : drivingView ? 17 : 16;
+      if (map.getZoom() < desiredZoom) {
+        map.setView([targetLat, targetLng], Math.max(map.getZoom(), desiredZoom), {
+          animate: true,
+        });
+      } else {
+        map.panTo([targetLat, targetLng], { animate: true, duration: 0.35 });
+      }
     }
-  }, [center, followGps, map]);
+  }, [center, followGps, drivingView, tripActive, map]);
 
   useEffect(() => {
-    if (routePolyline && routePolyline.length > 1) {
+    if (routePolyline && routePolyline.length > 1 && !followGps && !tripActive) {
       map.fitBounds(routePolyline, { padding: [48, 48] });
     }
-  }, [routePolyline, map]);
+  }, [routePolyline, followGps, tripActive, map]);
 
   useEffect(() => {
     if (typeof map.setBearing === 'function' && typeof bearing === 'number') {
@@ -157,13 +212,20 @@ export default function RadarMap({
   center,
   userPosition,
   followGps,
+  drivingView = false,
+  tripActive = false,
   radars,
   trafficIncidents,
   route,
+  routeAlternatives = [],
+  selectedRouteIdx = 0,
+  onSelectRoute,
   origin,
   destination,
   onConfirmRadar,
   onReportRemovedRadar,
+  onConfirmTrafficIncident,
+  onClearTrafficIncident,
   onUploadRadarPhoto,
   onMoveRadar,
   repositionMode,
@@ -191,16 +253,27 @@ export default function RadarMap({
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+        maxZoom={19}
       />
 
-      {/* Capa futura TomTom Traffic Tiles cuando se active en .env */}
-      {showTrafficLayer && tomtom.enabled && tomtom.tileUrl && (
-        <TileLayer url={tomtom.tileUrl} opacity={0.75} />
+      {/* Capa visual de tráfico en vivo TomTom (verde/ámbar/rojo en todas las vías) */}
+      {showTrafficLayer && (
+        <TileLayer
+          url={
+            tomtom.enabled && tomtom.tileUrl
+              ? tomtom.tileUrl
+              : `${import.meta.env.VITE_API_BASE_URL || '/api'}/traffic/tile/{z}/{x}/{y}.png`
+          }
+          opacity={0.85}
+          maxZoom={19}
+        />
       )}
 
       <MapController
-        center={userPosition || center}
+        center={userPosition || origin || center}
         followGps={followGps}
+        drivingView={drivingView}
+        tripActive={tripActive}
         routePolyline={route?.polyline}
         bearing={bearing}
         onBearingChange={onBearingChange}
@@ -216,7 +289,19 @@ export default function RadarMap({
             radius={Math.min(userPosition.accuracy || 35, 120)}
             pathOptions={{ color: '#38bdf8', fillColor: '#38bdf8', fillOpacity: 0.14, weight: 1 }}
           />
-          <Marker position={[userPosition.lat, userPosition.lng]} icon={userGpsIcon}>
+          <Marker
+            position={[userPosition.lat, userPosition.lng]}
+            icon={
+              tripActive
+                ? createUserCarIcon(
+                    (typeof userPosition.heading === 'number' &&
+                    !Number.isNaN(userPosition.heading)
+                      ? userPosition.heading
+                      : 0) + (bearing || 0)
+                  )
+                : userGpsIcon
+            }
+          >
             <Popup>
               <strong>Tu ubicación GPS</strong>
               <br />
@@ -247,11 +332,69 @@ export default function RadarMap({
         </Marker>
       )}
 
+      {/* Rutas alternativas (clicables para cambiar de camino) */}
+      {routeAlternatives.map((alt, idx) => {
+        if (idx === selectedRouteIdx || !alt?.polyline?.length) return null;
+        const badgeRatios = [0.5, 0.35, 0.68];
+        const ratio = badgeRatios[idx % badgeRatios.length];
+        const badgePos = alt.polyline[Math.floor(alt.polyline.length * ratio)] || alt.polyline[0];
+        return (
+          <div key={`alt-route-${idx}`}>
+            <Polyline
+              positions={alt.polyline}
+              pathOptions={{ color: '#64748b', weight: 5, opacity: 0.72 }}
+              eventHandlers={{ click: () => onSelectRoute?.(idx) }}
+            />
+            {badgePos && (
+              <Marker
+                position={badgePos}
+                icon={createRouteLabelIcon(alt.durationMin, alt.distanceKm, false, alt.travelMode)}
+                eventHandlers={{ click: () => onSelectRoute?.(idx) }}
+              />
+            )}
+          </div>
+        );
+      })}
+
       {route?.polyline && (
-        <Polyline
-          positions={route.polyline}
-          pathOptions={{ color: '#2563eb', weight: 6, opacity: 0.85 }}
-        />
+        <>
+          {/* Borde oscuro para contraste de colores de tráfico */}
+          <Polyline
+            positions={route.polyline}
+            pathOptions={{ color: '#0f172a', weight: 9, opacity: 0.72 }}
+          />
+          {/* Tramo base en verde (fluido) o azul si es caminando */}
+          <Polyline
+            positions={route.polyline}
+            pathOptions={{
+              color: route.travelMode === 'walking' ? '#2563eb' : '#22c55e',
+              weight: 6,
+              opacity: 0.95,
+            }}
+          />
+          {/* Tramos con tráfico moderado (ámbar) o intenso (rojo) según TomTom en vivo */}
+          {(route.trafficSections || []).map((sec, idx) => {
+            if (sec.level === 'light') return null;
+            const segPoints = route.polyline.slice(sec.start, sec.end + 1);
+            if (segPoints.length < 2) return null;
+            const segColor = sec.level === 'heavy' ? '#ef4444' : '#f59e0b';
+            return (
+              <Polyline
+                key={`traffic-sec-${idx}-${sec.start}`}
+                positions={segPoints}
+                pathOptions={{ color: segColor, weight: 6, opacity: 0.98 }}
+              />
+            );
+          })}
+          {routeAlternatives.length > 1 && route.polyline.length > 2 && (
+            <Marker
+              position={
+                route.polyline[Math.floor(route.polyline.length * 0.5)] || route.polyline[0]
+              }
+              icon={createRouteLabelIcon(route.durationMin, route.distanceKm, true, route.travelMode)}
+            />
+          )}
+        </>
       )}
 
       {/* Radares y controles */}
@@ -327,7 +470,7 @@ export default function RadarMap({
                     className="btn-removed-popup"
                     onClick={() => onReportRemovedRadar(radar.id)}
                   >
-                    Retirada
+                    Ya no está
                   </button>
                 </div>
               </div>
@@ -353,6 +496,28 @@ export default function RadarMap({
                   </span>
                   {inc.road_name && <h4>{inc.road_name}</h4>}
                   <p className="popup-desc">{inc.description}</p>
+                  {inc.source !== 'tomtom' && inc.id && (onConfirmTrafficIncident || onClearTrafficIncident) && (
+                    <div className="popup-actions">
+                      {onConfirmTrafficIncident && (
+                        <button
+                          type="button"
+                          className="btn-confirm-popup"
+                          onClick={() => onConfirmTrafficIncident(inc.id)}
+                        >
+                          Confirmar (+30d)
+                        </button>
+                      )}
+                      {onClearTrafficIncident && (
+                        <button
+                          type="button"
+                          className="btn-removed-popup"
+                          onClick={() => onClearTrafficIncident(inc.id)}
+                        >
+                          Ya no está
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </Popup>
             </Marker>

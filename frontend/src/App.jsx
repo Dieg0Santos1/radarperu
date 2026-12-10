@@ -1,23 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
+  Bus,
+  Car,
   ChevronDown,
   ChevronUp,
   Compass,
   CornerUpLeft,
   CornerUpRight,
   Flag,
+  Footprints,
   Layers,
   LocateFixed,
   MapPin,
   MapPinPlus,
   Menu,
+  Mic,
   Move,
   Navigation,
   RotateCcw,
   RotateCw,
   Search,
   ShieldAlert,
+  Square,
+  Star,
   Volume2,
   VolumeX,
   X,
@@ -28,35 +34,51 @@ import ReportModal from './components/ReportModal';
 import UserMenuDropdown from './components/UserMenuDropdown';
 import PermissionsModal from './components/PermissionsModal';
 import {
+  clearTrafficIncident,
   confirmRadar,
+  confirmTrafficIncident,
   createRadar,
   createTrafficIncident,
+  fetchLearnedRoads,
   fetchRadars,
   fetchSyncProfile,
   fetchTrafficIncidents,
   fetchTrafficStatus,
   reportRemovedRadar,
+  saveLearnedRoute,
   saveRoute,
   saveSyncProfile,
+  sendDeviceTelemetry,
+  submitTripRating,
+  submitVoiceReport,
   updateRadarLocation,
   uploadRadarPhoto,
 } from './services/api';
 import {
+  angleDifferenceDeg,
+  bearingDegrees,
+  computeEtaText,
+  computePolylineLengthMeters,
+  distanceToPolylineMeters,
   fetchDrivingRoute,
   fetchRoadSpeedLimit,
   findClosestStepIndex,
   findNearestRadar,
   findUpcomingRadarOnPath,
+  findUpcomingTrafficOnPath,
   formatDistance,
   haversineMeters,
   inferSpeedLimitFromRoad,
-  searchPlacesPeru,
+  sliceRemainingPolyline,
 } from './services/navigation';
+import { describeSearchHint, searchPlacesPeru } from './services/geocoder';
 import {
+  addRecentPlace,
   addVisitToTimeline,
   clearGmailAccount,
   clearVisitTimeline,
   loadGmailAccount,
+  loadRecentPlaces,
   loadSavedPlaces,
   loadVisitTimeline,
   mergeCloudAndLocalPlaces,
@@ -66,6 +88,8 @@ import {
 } from './services/placesStorage';
 import {
   checkAllPermissions,
+  detectDeviceType,
+  getOrCreateDeviceId,
   hasPromptedPermissions,
   markPermissionsPrompted,
   requestAudioPermission,
@@ -73,6 +97,7 @@ import {
   requestGpsPermission,
 } from './services/permissions';
 import {
+  formatApproachVoice,
   formatStepForVoice,
   speakSpanish,
   unlockVoiceGuidance,
@@ -103,9 +128,18 @@ export default function App() {
   const watchIdRef = useRef(null);
   const lastWarnedRadarRef = useRef(null);
   const alertDismissTimerRef = useRef(null);
+  const lastWarnedTrafficRef = useRef(null);
+  const trafficDismissTimerRef = useRef(null);
   const lastSpeedAlertAtRef = useRef(0);
   const lastSpokenStepRef = useRef('');
+  const lastSpokenApproachRef = useRef('');
+  const minDistToStepRef = useRef(Infinity);
+  const lastGpsPointRef = useRef(null);
+  const lastRerouteAtRef = useRef(0);
+  const reroutingRef = useRef(false);
+  const wakeLockRef = useRef(null);
   const [activeRadarAlert, setActiveRadarAlert] = useState(null);
+  const [activeTrafficAlert, setActiveTrafficAlert] = useState(null);
   const [roadSpeedInfo, setRoadSpeedInfo] = useState(null);
   const lastRoadLookupRef = useRef({ lat: null, lng: null, at: 0 });
 
@@ -119,10 +153,30 @@ export default function App() {
   const [destination, setDestination] = useState(null);
 
   const [searchingTarget, setSearchingTarget] = useState(null);
+  const [searchNote, setSearchNote] = useState('');
+  const typingRef = useRef(null);
+  const searchSeqRef = useRef(0);
+  const searchBiasRef = useRef(LIMA_CENTER);
   const [mapPickTarget, setMapPickTarget] = useState(null);
 
   const [route, setRoute] = useState(null);
+  const [routeAlternatives, setRouteAlternatives] = useState([]);
+  const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
+  const [travelMode, setTravelMode] = useState('driving'); // 'driving' | 'bus' | 'walking'
   const [activeStepIdx, setActiveStepIdx] = useState(0);
+  const [tripActive, setTripActive] = useState(false);
+  const [tripRatingModal, setTripRatingModal] = useState(null);
+  const [submittingRating, setSubmittingRating] = useState(false);
+  const arrivalPromptedKeyRef = useRef('');
+  const [etaClockTick, setEtaClockTick] = useState(0);
+  const routeProgressIdxRef = useRef(0);
+  const tripTraceRef = useRef({
+    points: [],
+    startedAt: 0,
+    origin: null,
+    dest: null,
+    saved: false,
+  });
   const [routeError, setRouteError] = useState('');
 
   const [repositionMode, setRepositionMode] = useState(false);
@@ -146,6 +200,19 @@ export default function App() {
     audio: 'prompt',
   });
   const [permBusyKey, setPermBusyKey] = useState('');
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceTranscriptLive, setVoiceTranscriptLive] = useState('');
+  const voiceRecRef = useRef({
+    recorder: null,
+    stream: null,
+    recognition: null,
+    chunks: [],
+    transcript: '',
+    coords: null,
+    timer: null,
+  });
+  const [learnedCells, setLearnedCells] = useState([]);
+  const lastTelemetryTrackRef = useRef({ lat: null, lng: null, at: 0 });
   const [pickingPlaceId, setPickingPlaceId] = useState(null);
   const [toast, setToast] = useState('');
 
@@ -171,6 +238,53 @@ export default function App() {
     const timer = setInterval(loadData, 30000);
     return () => clearInterval(timer);
   }, [loadData]);
+
+  // Cargar zonas viales aprendidas por la comunidad al iniciar
+  useEffect(() => {
+    fetchLearnedRoads().then((cells) => {
+      if (cells?.length) setLearnedCells(cells);
+    });
+  }, []);
+
+  // Enviar telemetría del dispositivo y traza GPS (para aprendizaje de mapa y Panel Admin)
+  useEffect(() => {
+    const pushTelemetry = () => {
+      sendDeviceTelemetry({
+        device_id: getOrCreateDeviceId(),
+        email: gmailAccount?.email || null,
+        device_type: detectDeviceType(),
+        platform: navigator.platform || '',
+        perm_gps: permStatuses.gps,
+        perm_camera: permStatuses.camera,
+        perm_audio: permStatuses.audio,
+        gps_active: gpsActive,
+        latitude: userPosition?.lat ?? null,
+        longitude: userPosition?.lng ?? null,
+        speed_kmh: userPosition?.speedKmh ?? 0,
+        heading: userPosition?.heading ?? null,
+        accuracy: userPosition?.accuracy ?? null,
+      }).catch(() => {});
+    };
+
+    const now = Date.now();
+    const prev = lastTelemetryTrackRef.current;
+    const moved =
+      gpsActive && userPosition && prev.lat !== null && prev.lng !== null
+        ? haversineMeters(prev.lat, prev.lng, userPosition.lat, userPosition.lng)
+        : Infinity;
+
+    if (!gpsActive || !userPosition || (now - prev.at >= 10000 && moved >= 25) || now - prev.at >= 60000) {
+      lastTelemetryTrackRef.current = {
+        lat: userPosition?.lat ?? prev.lat,
+        lng: userPosition?.lng ?? prev.lng,
+        at: now,
+      };
+      pushTelemetry();
+    }
+
+    const timer = setInterval(pushTelemetry, 60000);
+    return () => clearInterval(timer);
+  }, [gmailAccount?.email, permStatuses, gpsActive, userPosition]);
 
   // Verificar permisos del dispositivo (GPS, Cámara y Audio) al iniciar
   useEffect(() => {
@@ -387,6 +501,173 @@ export default function App() {
     }
   };
 
+  const classifyVoiceTranscript = (text) => {
+    const norm = String(text || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    let suggestedType = 'speed_camera';
+    if (/(policia|operativo|patrull|control)/.test(norm)) suggestedType = 'police_control';
+    else if (/(accidente|choque|colision|volcadura)/.test(norm)) suggestedType = 'accident';
+    else if (/(cerrad|reja|bloquead|trancad)/.test(norm)) suggestedType = 'road_closed';
+    else if (/(obra|construccion|reparacion|zanja)/.test(norm)) suggestedType = 'construction';
+    else if (/(trafico|congestion|lento|trancadera)/.test(norm)) suggestedType = 'congestion';
+    else if (/(semaforo|luz roja)/.test(norm)) suggestedType = 'red_light_camera';
+    else if (/(movil|portatil)/.test(norm)) suggestedType = 'mobile_radar';
+
+    const speedMatch = norm.match(/\b(30|40|50|60|70|80|90|100|110)\b/);
+    const suggestedSpeed = speedMatch ? Number(speedMatch[1]) : null;
+    return { suggestedType, suggestedSpeed };
+  };
+
+  const stopVoiceRecording = useCallback(() => {
+    const rec = voiceRecRef.current;
+    if (rec.timer) {
+      clearTimeout(rec.timer);
+      rec.timer = null;
+    }
+    if (rec.recognition) {
+      try {
+        rec.recognition.stop();
+      } catch {
+        // ignorar
+      }
+      rec.recognition = null;
+    }
+    if (rec.recorder && rec.recorder.state !== 'inactive') {
+      try {
+        rec.recorder.stop();
+      } catch {
+        // ignorar
+      }
+    }
+  }, []);
+
+  const toggleVoiceRecording = async () => {
+    if (isRecordingVoice) {
+      stopVoiceRecording();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showToast('Este navegador no permite grabar audio');
+      return;
+    }
+
+    const capturedCoords = userPosition || origin || LIMA_CENTER;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      setPermStatuses((prev) => ({ ...prev, audio: 'granted' }));
+
+      const mimeType =
+        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      voiceRecRef.current = {
+        recorder,
+        stream,
+        recognition: null,
+        chunks: [],
+        transcript: '',
+        coords: capturedCoords,
+        timer: null,
+      };
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceRecRef.current.chunks.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const rec = voiceRecRef.current;
+        if (rec.stream) {
+          rec.stream.getTracks().forEach((t) => t.stop());
+        }
+        setIsRecordingVoice(false);
+
+        const audioBlob = new Blob(rec.chunks, { type: mimeType || 'audio/webm' });
+        const transcript = (rec.transcript || '').trim();
+        const { suggestedType, suggestedSpeed } = classifyVoiceTranscript(transcript);
+        const pos = rec.coords || userPosition || origin || LIMA_CENTER;
+
+        const formData = new FormData();
+        const ext = (mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+        formData.append('audio', audioBlob, `reporte.${ext}`);
+        formData.append('latitude', String(pos.lat));
+        formData.append('longitude', String(pos.lng));
+        formData.append('speed_kmh', String(pos.speedKmh ?? 0));
+        if (typeof pos.heading === 'number' && !Number.isNaN(pos.heading)) {
+          formData.append('heading', String(Math.round(pos.heading)));
+        }
+        formData.append('transcript', transcript);
+        formData.append('suggested_type', suggestedType);
+        if (suggestedSpeed) {
+          formData.append('suggested_speed_limit', String(suggestedSpeed));
+        }
+        if (gmailAccount?.email) {
+          formData.append('email', gmailAccount.email);
+        }
+        formData.append('device_id', getOrCreateDeviceId());
+
+        setVoiceTranscriptLive('');
+        showToast('Enviando reporte de voz al Panel Admin...');
+        try {
+          await submitVoiceReport(formData);
+          showToast('🎤 Reporte de voz enviado al Panel Admin');
+          if (voiceAlerts) {
+            speakSpanish('Reporte de voz enviado al panel de administración.', { interrupt: true });
+          }
+        } catch (err) {
+          showToast(`No se pudo enviar el audio: ${err?.message || 'error'}`);
+        }
+      };
+
+      // Iniciar transcripción en vivo si el navegador soporta SpeechRecognition
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRec) {
+        try {
+          const recognition = new SpeechRec();
+          recognition.lang = 'es-PE';
+          recognition.continuous = true;
+          recognition.interimResults = true;
+          recognition.onresult = (event) => {
+            let full = '';
+            for (let i = 0; i < event.results.length; i += 1) {
+              full += `${event.results[i][0].transcript} `;
+            }
+            voiceRecRef.current.transcript = full.trim();
+            setVoiceTranscriptLive(full.trim());
+          };
+          recognition.start();
+          voiceRecRef.current.recognition = recognition;
+        } catch {
+          // Si SpeechRecognition no arranca, el audio igual se graba
+        }
+      }
+
+      recorder.start();
+      setIsRecordingVoice(true);
+      setVoiceTranscriptLive('');
+      showToast('🎤 Grabando reporte... habla y toca de nuevo para enviar');
+
+      // Detener automáticamente a los 20 segundos
+      voiceRecRef.current.timer = setTimeout(() => {
+        stopVoiceRecording();
+      }, 20000);
+    } catch {
+      showToast('Activa el permiso de micrófono para grabar reportes por voz');
+    }
+  };
+
   const handleRequestAllPermissions = async () => {
     setPermBusyKey('all');
     const gpsRes = await requestGpsPermission();
@@ -427,20 +708,15 @@ export default function App() {
   const visibleTrafficIncidents = useMemo(() => {
     if (!showTrafficLayer || !trafficIncidents.length) return [];
 
-    // 1. Si hay una ruta activa, mostrar solo incidentes a <= 400m de la ruta
-    if (route?.polyline?.length) {
-      const sampleStep = Math.max(1, Math.floor(route.polyline.length / 80));
-      return trafficIncidents.filter((inc) => {
-        const lat = Number(inc.latitude);
-        const lng = Number(inc.longitude);
-        for (let i = 0; i < route.polyline.length; i += sampleStep) {
-          const [pLat, pLng] = route.polyline[i];
-          if (haversineMeters(lat, lng, pLat, pLng) <= 400) {
-            return true;
-          }
-        }
-        return false;
-      });
+    // 1. Si hay una ruta activa, mostrar solo incidentes por donde pasa la ruta (<= 55 m)
+    if (route?.polyline?.length >= 2) {
+      return trafficIncidents.filter(
+        (inc) =>
+          distanceToPolylineMeters(
+            { lat: Number(inc.latitude), lng: Number(inc.longitude) },
+            route.polyline
+          ) <= 55
+      );
     }
 
     // 2. Si el GPS está activo, mostrar incidentes a <= 2.5 km del conductor
@@ -466,10 +742,11 @@ export default function App() {
     [userPosition, radars]
   );
 
-  // Consultar límite real de la vía en OpenStreetMap (Overpass) según posición GPS
+  // Consultar límite real de la vía en OpenStreetMap (Overpass) según posición GPS u origen
   useEffect(() => {
-    if (!gpsActive || !userPosition) {
-      if (!userPosition) setRoadSpeedInfo(null);
+    const targetPos = userPosition || origin;
+    if (!targetPos) {
+      setRoadSpeedInfo(null);
       return;
     }
 
@@ -477,18 +754,18 @@ export default function App() {
     const prev = lastRoadLookupRef.current;
     const movedMeters =
       prev.lat !== null && prev.lng !== null
-        ? haversineMeters(prev.lat, prev.lng, userPosition.lat, userPosition.lng)
+        ? haversineMeters(prev.lat, prev.lng, targetPos.lat, targetPos.lng)
         : Infinity;
     const elapsedMs = now - prev.at;
 
-    if (prev.at > 0 && movedMeters < 250 && (elapsedMs < 15000 || movedMeters < 50)) {
+    if (prev.at > 0 && movedMeters < 45 && (elapsedMs < 6000 || movedMeters < 20)) {
       return;
     }
 
-    lastRoadLookupRef.current = { lat: userPosition.lat, lng: userPosition.lng, at: now };
+    lastRoadLookupRef.current = { lat: targetPos.lat, lng: targetPos.lng, at: now };
     const controller = new AbortController();
 
-    fetchRoadSpeedLimit(userPosition.lat, userPosition.lng, controller.signal)
+    fetchRoadSpeedLimit(targetPos.lat, targetPos.lng, controller.signal)
       .then((info) => {
         if (info) setRoadSpeedInfo(info);
       })
@@ -497,11 +774,11 @@ export default function App() {
       });
 
     return () => controller.abort();
-  }, [gpsActive, userPosition]);
+  }, [gpsActive, userPosition, origin]);
 
-  // Límite vigente: radar cercano (<= 1200 m) -> OSM maxspeed/vía -> nombre de vía en ruta -> 60 km/h
+  // Límite vigente: radar cercano (<= 350 m) -> OSM maxspeed/vía -> nombre de vía en ruta -> 30 km/h (calle)
   const activeSpeedLimit = useMemo(() => {
-    if (nearestRadar && nearestRadar.distanceMeters <= 1200 && nearestRadar.speed_limit_kmh) {
+    if (nearestRadar && nearestRadar.distanceMeters <= 350 && nearestRadar.speed_limit_kmh) {
       return Number(nearestRadar.speed_limit_kmh);
     }
     if (roadSpeedInfo?.speedLimit) {
@@ -511,13 +788,19 @@ export default function App() {
     if (currentStepRoad) {
       return inferSpeedLimitFromRoad({ roadName: currentStepRoad });
     }
-    return 60;
+    return 30;
   }, [nearestRadar, roadSpeedInfo, route, activeStepIdx]);
 
-  // Radar a <= 300 m delante del vehículo en su misma vía (ida o regreso)
+  // Radar a <= 300 m delante del vehículo en su misma vía (y sobre la ruta si hay ruta marcada)
   const upcomingRadar = useMemo(
-    () => findUpcomingRadarOnPath(userPosition, radars, 300),
-    [userPosition, radars]
+    () => findUpcomingRadarOnPath(userPosition, radars, 300, route?.polyline),
+    [userPosition, radars, route]
+  );
+
+  // Incidente o vía cerrada a <= 300 m delante del vehículo sobre la ruta marcada
+  const upcomingTraffic = useMemo(
+    () => findUpcomingTrafficOnPath(userPosition, trafficIncidents, 300, route?.polyline),
+    [userPosition, trafficIncidents, route]
   );
 
   useEffect(() => {
@@ -578,8 +861,55 @@ export default function App() {
       if (alertDismissTimerRef.current) {
         clearTimeout(alertDismissTimerRef.current);
       }
+      if (trafficDismissTimerRef.current) {
+        clearTimeout(trafficDismissTimerRef.current);
+      }
     };
   }, []);
+
+  // Alerta de incidente de tráfico / vía cerrada solo si la ruta marcada pasa por ahí (<= 300 m)
+  useEffect(() => {
+    if (!upcomingTraffic) {
+      if (!route?.polyline?.length) {
+        setActiveTrafficAlert(null);
+      }
+      return;
+    }
+
+    const incKey = upcomingTraffic.id || `${upcomingTraffic.latitude},${upcomingTraffic.longitude}`;
+    if (lastWarnedTrafficRef.current === incKey) {
+      setActiveTrafficAlert((prev) => (prev && (prev.id || `${prev.latitude},${prev.longitude}`) === incKey ? upcomingTraffic : prev));
+      return;
+    }
+
+    lastWarnedTrafficRef.current = incKey;
+    setActiveTrafficAlert(upcomingTraffic);
+
+    if (trafficDismissTimerRef.current) {
+      clearTimeout(trafficDismissTimerRef.current);
+    }
+    trafficDismissTimerRef.current = setTimeout(() => {
+      setActiveTrafficAlert(null);
+      trafficDismissTimerRef.current = null;
+    }, 30000);
+
+    if (voiceAlerts) {
+      const catNames = {
+        road_closed: 'Vía cerrada',
+        accident: 'Accidente en la vía',
+        construction: 'Obras en la pista',
+        detour: 'Desvío en la ruta',
+        broken_vehicle: 'Vehículo averiado',
+        congestion: 'Congestión vehicular',
+        weather: 'Clima adverso',
+      };
+      const label = catNames[upcomingTraffic.category] || 'Alerta de tráfico';
+      speakSpanish(
+        `Atención, ${label} en tu ruta a ${upcomingTraffic.distanceMeters} metros.`,
+        { interrupt: false }
+      );
+    }
+  }, [upcomingTraffic, route, voiceAlerts]);
 
   // Aviso por voz/vibración al superar el límite permitido (cooldown 12s)
   useEffect(() => {
@@ -601,40 +931,143 @@ export default function App() {
     }
   }, [gpsActive, userPosition, activeSpeedLimit, voiceAlerts]);
 
-  // Guía por voz paso a paso al trazar ruta y al avanzar en cada maniobra
+  // Reiniciar distancia mínima registrada al cambiar de paso o de ruta
   useEffect(() => {
-    if (!voiceAlerts || !route?.steps?.length) return;
+    minDistToStepRef.current = Infinity;
+  }, [activeStepIdx, route]);
+
+  // Distancia en vivo desde la posición exacta del auto hasta la próxima maniobra
+  const liveNextStep = useMemo(() => {
+    const step = route?.steps?.[activeStepIdx];
+    if (!step) return null;
+    if (gpsActive && userPosition && step.location) {
+      const liveDist = Math.round(
+        haversineMeters(
+          userPosition.lat,
+          userPosition.lng,
+          step.location[0],
+          step.location[1]
+        )
+      );
+      return { ...step, distanceMeters: liveDist };
+    }
+    return step;
+  }, [route, activeStepIdx, gpsActive, userPosition]);
+
+  // Avisos de voz sincronizados a la distancia REAL hasta la maniobra (giro / vuelta en U)
+  useEffect(() => {
+    if (!gpsActive || !voiceAlerts || !userPosition || !route?.steps?.length) return;
     const step = route.steps[activeStepIdx];
-    if (!step) return;
+    if (!step?.location || step.maneuverType === 'depart') return;
 
+    const dist = haversineMeters(
+      userPosition.lat,
+      userPosition.lng,
+      step.location[0],
+      step.location[1]
+    );
+    const speedKmh = userPosition.speedKmh ?? 0;
+    const nowThreshold = speedKmh >= 50 ? 55 : 40;
     const routeSignature = `${route.distanceKm}-${route.durationMin}-${route.steps.length}`;
-    const stepKey = `${routeSignature}:${activeStepIdx}`;
-    if (lastSpokenStepRef.current === stepKey) return;
-    lastSpokenStepRef.current = stepKey;
 
-    const text = formatStepForVoice(step);
-    if (text) {
-      speakSpanish(text, { interrupt: activeStepIdx === 0 });
+    if (step.maneuverType === 'arrive') {
+      if (dist <= 35) {
+        const arriveKey = `${routeSignature}:${activeStepIdx}:arrive`;
+        if (lastSpokenApproachRef.current !== arriveKey) {
+          lastSpokenApproachRef.current = arriveKey;
+          speakSpanish(formatApproachVoice(step, dist, 'arrive'), { interrupt: true });
+        }
+      }
+      return;
     }
-  }, [route, activeStepIdx, voiceAlerts]);
 
-  // Avance automático de indicaciones cuando el GPS está activo
+    if (dist <= nowThreshold) {
+      const nowKey = `${routeSignature}:${activeStepIdx}:now`;
+      if (lastSpokenApproachRef.current !== nowKey) {
+        lastSpokenApproachRef.current = nowKey;
+        speakSpanish(formatApproachVoice(step, dist, 'now'), { interrupt: true });
+      }
+    } else if (dist >= 140 && dist <= 260) {
+      const preKey = `${routeSignature}:${activeStepIdx}:pre`;
+      if (lastSpokenApproachRef.current !== preKey) {
+        lastSpokenApproachRef.current = preKey;
+        speakSpanish(formatApproachVoice(step, dist, 'pre'));
+      }
+    }
+  }, [gpsActive, voiceAlerts, userPosition, route, activeStepIdx]);
+
+  // Avance secuencial exacto de indicaciones cuando el auto llega o pasa cada maniobra
   useEffect(() => {
-    if (gpsActive && userPosition && route?.steps?.length) {
-      setActiveStepIdx(findClosestStepIndex(userPosition, route.steps));
+    if (!gpsActive || !userPosition || !route?.steps?.length) return;
+    const currentStep = route.steps[activeStepIdx];
+    if (currentStep?.location) {
+      const d = haversineMeters(
+        userPosition.lat,
+        userPosition.lng,
+        currentStep.location[0],
+        currentStep.location[1]
+      );
+      if (d < minDistToStepRef.current) {
+        minDistToStepRef.current = d;
+      }
     }
-  }, [gpsActive, userPosition, route]);
+    setActiveStepIdx((prev) =>
+      findClosestStepIndex(userPosition, route.steps, prev, minDistToStepRef.current)
+    );
+  }, [gpsActive, userPosition, route, activeStepIdx]);
 
-  // Orientar el mapa automáticamente según el rumbo del GPS en movimiento
+  // Mantener la pantalla del celular encendida (Wake Lock) mientras el GPS está activo
+  useEffect(() => {
+    if (!gpsActive || !('wakeLock' in navigator)) {
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const acquireWakeLock = async () => {
+      try {
+        if (document.visibilityState === 'visible' && !cancelled) {
+          wakeLockRef.current = await navigator.wakeLock.request('screen');
+        }
+      } catch {
+        // Ignorar si el navegador/ahorro de batería rechaza WakeLock
+      }
+    };
+
+    acquireWakeLock();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && gpsActive) {
+        acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [gpsActive]);
+
+  // Orientar el mapa automáticamente según el rumbo del GPS con umbral anti-saltos
   useEffect(() => {
     if (
       autoRotateGps &&
       gpsActive &&
       typeof userPosition?.heading === 'number' &&
       !Number.isNaN(userPosition.heading) &&
-      (userPosition.speedKmh ?? 0) >= 3
+      (userPosition.speedKmh ?? 0) >= 5
     ) {
-      setBearing(Math.round(-userPosition.heading));
+      const nextBearing = Math.round(-userPosition.heading);
+      setBearing((prev) =>
+        angleDifferenceDeg(-prev, userPosition.heading) >= 6 ? nextBearing : prev
+      );
     }
   }, [autoRotateGps, gpsActive, userPosition]);
 
@@ -658,37 +1091,62 @@ export default function App() {
     }
   }, [gpsActive, userPosition, drivingMode, showToast]);
 
-  const toggleGps = () => {
-    if (gpsActive) {
-      if (watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
-      setGpsActive(false);
-      showToast('Navegación GPS pausada');
-      return;
-    }
-
+  const startGpsWatch = useCallback(() => {
     if (!('geolocation' in navigator)) {
       showToast('Este dispositivo no soporta geolocalización GPS');
-      return;
+      return false;
     }
 
     unlockVoiceGuidance();
     setGpsActive(true);
     setFollowGps(true);
+
+    if (watchIdRef.current !== null) {
+      return true;
+    }
+
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
+        const accuracy = pos.coords.accuracy ?? 999;
+        const prev = lastGpsPointRef.current;
+
+        // Descartar lecturas muy imprecisas (> 65 m) si ya tenemos posición previa
+        if (prev && accuracy > 65) {
+          return;
+        }
+
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const movedMeters = prev ? haversineMeters(prev.lat, prev.lng, lat, lng) : Infinity;
+
         const speedMs = pos.coords.speed;
         const speedKmh = speedMs && speedMs > 0 ? Math.round(speedMs * 3.6) : 0;
+
+        // Evitar temblor del punto azul cuando está detenido
+        if (prev && movedMeters < 4 && speedKmh < 2) {
+          return;
+        }
+
+        // Si el dispositivo no reporta heading, calcularlo por desplazamiento real (>= 6 m)
+        let heading =
+          typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
+            ? pos.coords.heading
+            : null;
+        if (heading === null && prev && movedMeters >= 6) {
+          heading = bearingDegrees(prev.lat, prev.lng, lat, lng);
+        } else if (heading === null && prev) {
+          heading = prev.heading;
+        }
+
         const coords = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-          heading: pos.coords.heading,
+          lat,
+          lng,
+          accuracy,
+          heading,
           speedKmh,
           label: 'Mi ubicación GPS',
         };
+        lastGpsPointRef.current = coords;
         setUserPosition(coords);
         if (!origin) {
           setOrigin(coords);
@@ -697,6 +1155,7 @@ export default function App() {
       },
       (err) => {
         setGpsActive(false);
+        setTripActive(false);
         showToast(`Error GPS: ${err.message}`);
       },
       {
@@ -705,6 +1164,49 @@ export default function App() {
         timeout: 10000,
       }
     );
+    return true;
+  }, [origin, showToast]);
+
+  const toggleGps = () => {
+    if (gpsActive) {
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setGpsActive(false);
+      setTripActive(false);
+      showToast('Navegación GPS pausada');
+      return;
+    }
+
+    startGpsWatch();
+  };
+
+  const handleStartTrip = () => {
+    if (!route) return;
+    if (!startGpsWatch()) return;
+    tripTraceRef.current = {
+      points: userPosition ? [[userPosition.lat, userPosition.lng]] : [],
+      startedAt: Date.now(),
+      origin: userPosition || origin,
+      dest: destination,
+      saved: false,
+    };
+    setTripActive(true);
+    setFollowGps(true);
+    setAutoRotateGps(true);
+    setVoiceAlerts(true);
+    setMenuOpen(false);
+    setMobileSheetOpen(false);
+    showToast('Viaje iniciado — ¡Buen camino!');
+    const firstStep = route.steps?.[activeStepIdx];
+    const intro = firstStep ? formatStepForVoice(firstStep) : '';
+    speakSpanish(`Viaje iniciado. ${intro}`, { interrupt: true });
+  };
+
+  const handleStopTrip = () => {
+    setTripActive(false);
+    showToast('Viaje en pausa');
   };
 
   useEffect(() => {
@@ -731,7 +1233,9 @@ export default function App() {
   }, [userPosition, showToast]);
 
   const calculateRoute = useCallback(
-    async (customOrigin, customDest) => {
+    async (customOrigin, customDest, options = {}) => {
+      const { preserveFollow = false, modeOverride = null } = options;
+      const activeMode = modeOverride || travelMode;
       unlockVoiceGuidance();
       const hasTypedOrigin = Boolean(originQuery.trim()) && Boolean(origin);
       const start = customOrigin || (hasTypedOrigin ? origin : await resolveCurrentOrigin());
@@ -743,18 +1247,36 @@ export default function App() {
 
       setRouteError('');
       try {
-        const computed = await fetchDrivingRoute(start, end);
+        const computed = await fetchDrivingRoute(start, end, {
+          blockedIncidents: trafficIncidents,
+          learnedCells,
+          travelMode: activeMode,
+          userEmail: gmailAccount?.email || '',
+        });
         setOrigin(start);
         if (!originQuery.trim() || !customOrigin) {
           setOriginQuery(start.label || 'Mi ubicación actual');
         }
         setDestination(end);
         setRoute(computed);
+        setRouteAlternatives(computed.alternatives || [computed]);
+        setSelectedRouteIdx(0);
         setActiveStepIdx(0);
-        setFollowGps(false);
+        routeProgressIdxRef.current = 0;
+        lastSpokenStepRef.current = '';
+        lastSpokenApproachRef.current = '';
+        if (!preserveFollow) {
+          setFollowGps(false);
+        }
         setMobileSheetOpen(false);
         setTimeline(addVisitToTimeline({ label: end.label || 'Destino', lat: end.lat, lng: end.lng }));
-        showToast(`Ruta lista: ${computed.distanceKm} km (${computed.durationMin} min)`);
+        if (!preserveFollow) {
+          showToast(
+            computed.avoidedClosedStreet
+              ? `Ruta por vías principales (evitando calle cerrada): ${computed.distanceKm} km`
+              : `Ruta lista: ${computed.distanceKm} km (${computed.durationMin} min)`
+          );
+        }
 
         saveRoute({
           origin_label: start.label || 'Mi ubicación actual',
@@ -768,36 +1290,444 @@ export default function App() {
         }).catch(() => {});
       } catch (err) {
         setRouteError(err.message);
+      } finally {
+        reroutingRef.current = false;
       }
     },
-    [origin, destination, originQuery, resolveCurrentOrigin, showToast]
+    [origin, destination, originQuery, trafficIncidents, learnedCells, travelMode, gmailAccount?.email, resolveCurrentOrigin, showToast]
   );
 
-  const handleSearchPlace = async (target, e) => {
-    e.preventDefault();
-    const query = target === 'origin' ? originQuery : destQuery;
-    if (query.trim().length < 3) return;
-
-    setSearchingTarget(target);
-    setRouteError('');
-    try {
-      const places = await searchPlacesPeru(query);
-      if (target === 'origin') {
-        setOriginResults(places);
-      } else {
-        setDestResults(places);
-      }
-      if (!places.length) {
-        showToast('No se encontraron direcciones en Perú');
-      }
-    } catch (err) {
-      setRouteError(err.message);
-    } finally {
-      setSearchingTarget(null);
+  const handleChangeTravelMode = (mode) => {
+    setTravelMode(mode);
+    if (destination) {
+      calculateRoute(originQuery.trim() && origin ? origin : null, destination, {
+        modeOverride: mode,
+      });
     }
   };
 
+  const handleSelectRouteAlternative = (idx) => {
+    const chosen = routeAlternatives[idx];
+    if (!chosen) return;
+    setSelectedRouteIdx(idx);
+    setRoute(chosen);
+    setActiveStepIdx(0);
+    routeProgressIdxRef.current = 0;
+    lastSpokenStepRef.current = '';
+    lastSpokenApproachRef.current = '';
+    showToast(`Ruta ${idx + 1}: ${chosen.durationMin} min (${chosen.distanceKm} km)`);
+  };
+
+  // Recálculo en vivo de distancia restante, minutos y hora de llegada (ETA) mientras avanzas
+  const liveDisplayRoute = useMemo(() => {
+    if (!route) return null;
+    if (route.polyline?.length >= 2 && gpsActive && userPosition) {
+      const { remainingPolyline, nextIdx } = sliceRemainingPolyline(
+        userPosition,
+        route.polyline,
+        routeProgressIdxRef.current
+      );
+      routeProgressIdxRef.current = nextIdx;
+      const remainingMeters = computePolylineLengthMeters(remainingPolyline);
+      const remainingKm = Number((remainingMeters / 1000).toFixed(2));
+      const ratio =
+        route.distanceKm > 0.05 ? Math.min(1, remainingKm / route.distanceKm) : 0;
+      const remainingMin =
+        remainingKm <= 0.05 ? 1 : Math.max(1, Math.round(route.durationMin * ratio));
+
+      const shiftedSections = (route.trafficSections || [])
+        .map((sec) => ({
+          ...sec,
+          start: Math.max(0, sec.start - nextIdx),
+          end: Math.min(remainingPolyline.length - 1, sec.end - nextIdx),
+        }))
+        .filter((sec) => sec.end > sec.start);
+
+      return {
+        ...route,
+        polyline: remainingPolyline,
+        trafficSections: shiftedSections,
+        distanceKm: remainingKm,
+        durationMin: remainingMin,
+        etaText: computeEtaText(remainingMin),
+      };
+    }
+    return {
+      ...route,
+      etaText: computeEtaText(route.durationMin),
+    };
+  }, [route, gpsActive, userPosition, etaClockTick]);
+
+  // Actualizar reloj de llegada cada 30 s y refrescar tráfico TomTom en vivo cada 90 s en viaje
+  useEffect(() => {
+    if (!route) return undefined;
+    const clockTimer = setInterval(() => setEtaClockTick((t) => t + 1), 30000);
+    return () => clearInterval(clockTimer);
+  }, [route]);
+
+  useEffect(() => {
+    if (!tripActive || !gpsActive || !userPosition || !destination) return undefined;
+    const trafficTimer = setInterval(() => {
+      if (!reroutingRef.current) {
+        reroutingRef.current = true;
+        calculateRoute(userPosition, destination, { preserveFollow: true });
+      }
+    }, 90000);
+    return () => clearInterval(trafficTimer);
+  }, [tripActive, gpsActive, userPosition, destination, calculateRoute]);
+
+  // Algoritmo de aprendizaje: graba el recorrido real del conductor y guarda su ruta preferida al llegar
+  useEffect(() => {
+    if (!tripActive || !gpsActive || !userPosition || !destination) return;
+    if ((userPosition.accuracy ?? 25) > 45) return;
+
+    const trace = tripTraceRef.current;
+    if (!trace.origin) {
+      trace.origin = { lat: userPosition.lat, lng: userPosition.lng };
+      trace.dest = destination;
+      trace.startedAt = Date.now();
+    }
+
+    const pts = trace.points;
+    const lastPt = pts[pts.length - 1];
+    const moved = lastPt
+      ? haversineMeters(lastPt[0], lastPt[1], userPosition.lat, userPosition.lng)
+      : Infinity;
+
+    if (moved >= 40) {
+      pts.push([userPosition.lat, userPosition.lng]);
+    }
+
+    const distToDest = haversineMeters(
+      userPosition.lat,
+      userPosition.lng,
+      destination.lat,
+      destination.lng
+    );
+
+    if (!trace.saved && distToDest <= 95 && pts.length >= 4) {
+      const totalMeters = computePolylineLengthMeters(pts);
+      if (totalMeters >= 350) {
+        trace.saved = true;
+        const sampleIndices = [0.25, 0.5, 0.75]
+          .map((ratio) => Math.min(pts.length - 1, Math.max(1, Math.floor(pts.length * ratio))))
+          .filter((v, i, arr) => arr.indexOf(v) === i);
+        const waypoints = sampleIndices.map((idx) => ({
+          lat: pts[idx][0],
+          lng: pts[idx][1],
+        }));
+        const elapsedMin = Math.max(
+          1,
+          Math.round((Date.now() - (trace.startedAt || Date.now())) / 60000)
+        );
+
+        saveLearnedRoute({
+          email: gmailAccount?.email || null,
+          origin_lat: trace.origin.lat,
+          origin_lng: trace.origin.lng,
+          dest_lat: destination.lat,
+          dest_lng: destination.lng,
+          waypoints,
+          distance_km: Number((totalMeters / 1000).toFixed(2)),
+          duration_min: elapsedMin,
+        })
+          .then((res) => {
+            showToast(res?.message || '⭐ Ruta habitual aprendida para próximos viajes');
+          })
+          .catch(() => {});
+      }
+    }
+  }, [tripActive, gpsActive, userPosition, destination, gmailAccount?.email, showToast]);
+
+  // Al llegar al destino: finaliza el viaje automáticamente y solicita calificación de 1 a 5 estrellas
+  useEffect(() => {
+    if (!tripActive || !gpsActive || !userPosition || !destination) return;
+    if ((userPosition.accuracy ?? 25) > 50) return;
+
+    const distToDest = haversineMeters(
+      userPosition.lat,
+      userPosition.lng,
+      destination.lat,
+      destination.lng
+    );
+    const currentStep = route?.steps?.[activeStepIdx];
+    const isFinalStep =
+      currentStep?.maneuverType === 'arrive' ||
+      (route?.steps?.length > 0 && activeStepIdx >= route.steps.length - 1);
+    const arrivalThreshold = isFinalStep ? 55 : 42;
+
+    const startedAt = tripTraceRef.current.startedAt || 0;
+    const elapsedMs = Date.now() - startedAt;
+    if (distToDest > arrivalThreshold) return;
+    if (!isFinalStep && elapsedMs < 10000 && tripTraceRef.current.points.length < 2) return;
+
+    const arrivalKey = `${destination.lat.toFixed(4)},${destination.lng.toFixed(4)}:${startedAt}`;
+    if (arrivalPromptedKeyRef.current === arrivalKey) return;
+    arrivalPromptedKeyRef.current = arrivalKey;
+
+    setTripActive(false);
+    setDrivingMode(false);
+    setAutoRotateGps(false);
+    setTripRatingModal({
+      destinationLabel: destination.label || destQuery || 'Tu destino',
+      distanceKm: route?.distanceKm || 0,
+      travelMode,
+      rating: 5,
+      comment: '',
+    });
+
+    if (voiceAlerts) {
+      speakSpanish('Has llegado a tu destino. Viaje finalizado. Califica tu experiencia.', {
+        interrupt: true,
+      });
+    }
+  }, [
+    tripActive,
+    gpsActive,
+    userPosition,
+    destination,
+    destQuery,
+    route,
+    activeStepIdx,
+    travelMode,
+    voiceAlerts,
+  ]);
+
+  const finishTripAndReset = useCallback(() => {
+    setTripRatingModal(null);
+    setTripActive(false);
+    setDrivingMode(false);
+    setRoute(null);
+    setRouteAlternatives([]);
+    setSelectedRouteIdx(0);
+    setDestination(null);
+    setDestQuery('');
+    setActiveStepIdx(0);
+    routeProgressIdxRef.current = 0;
+  }, []);
+
+  const handleSubmitTripRating = async (e) => {
+    e.preventDefault();
+    if (!tripRatingModal || submittingRating) return;
+    setSubmittingRating(true);
+    try {
+      await submitTripRating({
+        device_id: getOrCreateDeviceId(),
+        email: gmailAccount?.email || null,
+        rating: tripRatingModal.rating,
+        comment: tripRatingModal.comment.trim() || null,
+        destination_label: tripRatingModal.destinationLabel,
+        distance_km: tripRatingModal.distanceKm,
+        travel_mode: tripRatingModal.travelMode,
+      });
+      showToast(`¡Gracias por tus ${tripRatingModal.rating} ★! Viaje finalizado.`);
+    } catch {
+      showToast('Viaje finalizado. ¡Gracias por usar Radar Perú!');
+    } finally {
+      setSubmittingRating(false);
+      finishTripAndReset();
+    }
+  };
+
+  // Recálculo automático si el vehículo se desvía más de 55 m de la ruta
+  useEffect(() => {
+    if (!gpsActive || !userPosition || !route?.polyline?.length || !destination) return;
+    if ((userPosition.accuracy ?? 20) > 40) return;
+    if (reroutingRef.current) return;
+
+    const now = Date.now();
+    if (now - lastRerouteAtRef.current < 12000) return;
+
+    const deviation = distanceToPolylineMeters(userPosition, route.polyline);
+    if (deviation > 55) {
+      lastRerouteAtRef.current = now;
+      reroutingRef.current = true;
+      showToast('Desvío detectado, recalculando ruta...');
+      if (voiceAlerts) {
+        speakSpanish('Desvío detectado. Recalculando ruta.', { interrupt: true });
+      }
+      calculateRoute(userPosition, destination, { preserveFollow: true });
+    }
+  }, [gpsActive, userPosition, route, destination, voiceAlerts, calculateRoute, showToast]);
+
+  // Combina sitios guardados (Casa, Trabajo, Favoritos), cronología sincronizada por Gmail y búsquedas recientes
+  const getSyncedSuggestions = useCallback(
+    (filterText = '') => {
+      const q = filterText
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+
+      const combined = [];
+      const seen = new Set();
+
+      const pushUnique = (item) => {
+        if (!item || !Number.isFinite(item.lat) || !Number.isFinite(item.lng)) return;
+        const key = `${item.lat.toFixed(4)}|${item.lng.toFixed(4)}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        combined.push(item);
+      };
+
+      for (const p of savedPlaces || []) {
+        if (p.lat !== null && p.lng !== null) {
+          pushUnique({
+            id: `saved-${p.id}`,
+            label: p.name || p.label,
+            lat: Number(p.lat),
+            lng: Number(p.lng),
+            note: 'Sitio guardado (Gmail)',
+          });
+        }
+      }
+
+      for (const t of timeline || []) {
+        pushUnique({
+          id: `tl-${t.id}`,
+          label: t.label,
+          lat: Number(t.lat),
+          lng: Number(t.lng),
+          note: 'Reciente (sincronizado)',
+        });
+      }
+
+      for (const r of loadRecentPlaces()) {
+        pushUnique(r);
+      }
+
+      if (!q) return combined.slice(0, 8);
+
+      return combined
+        .filter((item) => {
+          const norm = String(item.label || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+          return norm.includes(q);
+        })
+        .slice(0, 5);
+    },
+    [savedPlaces, timeline]
+  );
+
+  const runSearch = useCallback(
+    async (target, query, { explicit = false } = {}) => {
+      const q = query.trim();
+      if (q.length < 3) return;
+
+      const localMatches = getSyncedSuggestions(q);
+      searchSeqRef.current += 1;
+      const seq = searchSeqRef.current;
+      setSearchingTarget(target);
+      setSearchNote('');
+      if (explicit) setRouteError('');
+
+      try {
+        const remote = await searchPlacesPeru(q, searchBiasRef.current);
+        if (seq !== searchSeqRef.current) return; // llegó una búsqueda más nueva
+
+        // Mantener arriba los sitios guardados/sincronizados que coincidan con lo escrito
+        const seenCoords = new Set(
+          localMatches.map((m) => `${m.lat.toFixed(4)}|${m.lng.toFixed(4)}`)
+        );
+        const places = [
+          ...localMatches,
+          ...remote.filter(
+            (r) => !seenCoords.has(`${Number(r.lat).toFixed(4)}|${Number(r.lng).toFixed(4)}`)
+          ),
+        ].slice(0, 7);
+
+        if (target === 'origin') {
+          setOriginResults(places);
+        } else {
+          setDestResults(places);
+        }
+        if (!places.length) {
+          setSearchNote(describeSearchHint(q));
+          if (explicit) showToast('No se encontraron direcciones');
+        }
+      } catch (err) {
+        if (seq === searchSeqRef.current) {
+          if (localMatches.length) {
+            if (target === 'origin') setOriginResults(localMatches);
+            else setDestResults(localMatches);
+          } else {
+            setSearchNote(err?.message || 'No se pudo completar la búsqueda.');
+          }
+        }
+      } finally {
+        if (seq === searchSeqRef.current) setSearchingTarget(null);
+      }
+    },
+    [getSyncedSuggestions, showToast]
+  );
+
+  // La búsqueda usa tu GPS (o Lima) para priorizar lo más cercano
+  searchBiasRef.current = userPosition || LIMA_CENTER;
+
+  // Autocompletado mientras escribes (filtra sitios Gmail al instante y busca remoto a los 600 ms)
+  useEffect(() => {
+    if (typingRef.current !== 'origin') return undefined;
+    const q = originQuery.trim();
+    const localMatches = getSyncedSuggestions(q);
+    if (q.length < 4) {
+      setOriginResults(localMatches);
+      setSearchNote('');
+      return undefined;
+    }
+    if (localMatches.length) setOriginResults(localMatches);
+    const timer = setTimeout(() => {
+      typingRef.current = null;
+      runSearch('origin', q);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [originQuery, getSyncedSuggestions, runSearch]);
+
+  useEffect(() => {
+    if (typingRef.current !== 'dest') return undefined;
+    const q = destQuery.trim();
+    const localMatches = getSyncedSuggestions(q);
+    if (q.length < 4) {
+      setDestResults(localMatches);
+      setSearchNote('');
+      return undefined;
+    }
+    if (localMatches.length) setDestResults(localMatches);
+    const timer = setTimeout(() => {
+      typingRef.current = null;
+      runSearch('dest', q);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [destQuery, getSyncedSuggestions, runSearch]);
+
+  const handleSearchPlace = (target, e) => {
+    e.preventDefault();
+    typingRef.current = null;
+    runSearch(target, target === 'origin' ? originQuery : destQuery, { explicit: true });
+  };
+
+  const showRecentPlaces = (target) => {
+    const q = target === 'origin' ? originQuery : destQuery;
+    const suggestions = getSyncedSuggestions(q);
+    if (!suggestions.length) return;
+    if (target === 'origin') {
+      setOriginResults(suggestions);
+    } else {
+      setDestResults(suggestions);
+    }
+  };
+
+  const finishPlacePick = (place) => {
+    typingRef.current = null;
+    searchSeqRef.current += 1; // descarta búsquedas en curso
+    setSearchingTarget(null);
+    setSearchNote('');
+    addRecentPlace(place);
+  };
+
   const handleSelectOrigin = (place) => {
+    finishPlacePick(place);
     setOrigin(place);
     setOriginQuery(place.label);
     setOriginResults([]);
@@ -807,6 +1737,7 @@ export default function App() {
   };
 
   const handleSelectDestination = (place) => {
+    finishPlacePick(place);
     setDestination(place);
     setDestQuery(place.label);
     setDestResults([]);
@@ -1012,9 +1943,33 @@ export default function App() {
     try {
       await reportRemovedRadar(id);
       await loadData();
-      showToast('Reporte de cámara retirada registrado');
+      showToast('Reporte actualizado: punto retirado');
     } catch {
       showToast('No se pudo reportar el estado');
+    }
+  };
+
+  const handleConfirmTrafficIncident = async (id) => {
+    try {
+      const res = await confirmTrafficIncident(id);
+      await loadData();
+      showToast(res?.message || 'Confirmado: vigencia renovada 30 días');
+    } catch {
+      showToast('No se pudo confirmar el reporte');
+    }
+  };
+
+  const handleClearTrafficIncident = async (id) => {
+    try {
+      const res = await clearTrafficIncident(id);
+      if (res?.removed !== false) {
+        setTrafficIncidents((prev) => prev.filter((inc) => inc.id !== id));
+      } else {
+        await loadData();
+      }
+      showToast(res?.message || 'Reporte actualizado');
+    } catch {
+      showToast('No se pudo actualizar el incidente');
     }
   };
 
@@ -1042,7 +1997,11 @@ export default function App() {
   };
 
   return (
-    <div className={`app-shell ${drivingMode ? 'driving-mode' : ''}`}>
+    <div
+      className={`app-shell ${drivingMode ? 'driving-mode' : ''} ${
+        (drivingMode || tripActive) && followGps ? 'driving-perspective' : ''
+      }`}
+    >
       {/* Panel lateral (Desktop) / Bottom Sheet (Android) */}
       <aside className={`control-panel ${mobileSheetOpen ? 'open' : ''}`}>
         <div
@@ -1131,6 +2090,34 @@ export default function App() {
               </button>
             </div>
 
+            {/* Selector de modo: Auto, Bus, Caminando */}
+            <div className="travel-mode-bar" role="tablist" aria-label="Modo de transporte">
+              <button
+                type="button"
+                className={`travel-mode-btn ${travelMode === 'driving' ? 'active' : ''}`}
+                onClick={() => handleChangeTravelMode('driving')}
+              >
+                <Car size={15} />
+                <span>Auto</span>
+              </button>
+              <button
+                type="button"
+                className={`travel-mode-btn ${travelMode === 'bus' ? 'active' : ''}`}
+                onClick={() => handleChangeTravelMode('bus')}
+              >
+                <Bus size={15} />
+                <span>Bus</span>
+              </button>
+              <button
+                type="button"
+                className={`travel-mode-btn ${travelMode === 'walking' ? 'active' : ''}`}
+                onClick={() => handleChangeTravelMode('walking')}
+              >
+                <Footprints size={15} />
+                <span>Caminando</span>
+              </button>
+            </div>
+
             {/* Punto de salida */}
             <form onSubmit={(e) => handleSearchPlace('origin', e)} className="search-box">
               <span className="point-badge origin-badge">A</span>
@@ -1138,7 +2125,12 @@ export default function App() {
                 type="text"
                 placeholder="Punto de salida (o GPS / mapa)..."
                 value={originQuery}
-                onChange={(e) => setOriginQuery(e.target.value)}
+                onChange={(e) => {
+                  typingRef.current = 'origin';
+                  setOriginQuery(e.target.value);
+                }}
+                onFocus={() => showRecentPlaces('origin')}
+                autoComplete="off"
               />
               <button
                 type="button"
@@ -1163,7 +2155,13 @@ export default function App() {
                   <li key={place.id}>
                     <button type="button" onClick={() => handleSelectOrigin(place)}>
                       <MapPin size={15} />
-                      <span>{place.label}</span>
+                      <span className="result-text">
+                        {place.label}
+                        {place.note && <small className="result-note">{place.note}</small>}
+                      </span>
+                      {place.distanceKm != null && (
+                        <em className="result-dist">{place.distanceKm} km</em>
+                      )}
                     </button>
                   </li>
                 ))}
@@ -1177,7 +2175,12 @@ export default function App() {
                 type="text"
                 placeholder="Punto de llegada en Perú..."
                 value={destQuery}
-                onChange={(e) => setDestQuery(e.target.value)}
+                onChange={(e) => {
+                  typingRef.current = 'dest';
+                  setDestQuery(e.target.value);
+                }}
+                onFocus={() => showRecentPlaces('dest')}
+                autoComplete="off"
               />
               <button
                 type="button"
@@ -1202,12 +2205,23 @@ export default function App() {
                   <li key={place.id}>
                     <button type="button" onClick={() => handleSelectDestination(place)}>
                       <Navigation size={15} />
-                      <span>{place.label}</span>
+                      <span className="result-text">
+                        {place.label}
+                        {place.note && <small className="result-note">{place.note}</small>}
+                      </span>
+                      {place.distanceKm != null && (
+                        <em className="result-dist">{place.distanceKm} km</em>
+                      )}
                     </button>
                   </li>
                 ))}
               </ul>
             )}
+
+            {searchingTarget && !searchNote && (
+              <p className="search-note searching">Buscando direcciones…</p>
+            )}
+            {searchNote && <p className="search-note">{searchNote}</p>}
 
             {userPosition && (
               <button
@@ -1232,9 +2246,10 @@ export default function App() {
             <div className="directions-panel">
               <div className="route-summary-card">
                 <div>
-                  <strong>Ruta activa</strong>
+                  <strong>{route.viaLabel || 'Ruta activa'}</strong>
                   <p>
-                    {route.distanceKm} km • {route.durationMin} min estimados
+                    {route.durationMin} min • {route.distanceKm} km
+                    {route.etaText ? ` • Llegas ${route.etaText}` : ''}
                   </p>
                 </div>
                 <button
@@ -1242,14 +2257,58 @@ export default function App() {
                   className="btn-clear-route"
                   onClick={() => {
                     setRoute(null);
+                    setRouteAlternatives([]);
+                    setSelectedRouteIdx(0);
                     setDestination(null);
                     setDestQuery('');
                     setActiveStepIdx(0);
+                    setTripActive(false);
+                    routeProgressIdxRef.current = 0;
                   }}
                 >
                   Limpiar
                 </button>
               </div>
+
+              <button
+                type="button"
+                className={`btn-start-trip ${tripActive ? 'active' : ''}`}
+                onClick={tripActive ? handleStopTrip : handleStartTrip}
+              >
+                <Navigation size={16} />
+                <span>{tripActive ? 'Viaje en curso (Pausar)' : 'Iniciar viaje'}</span>
+              </button>
+
+              {routeAlternatives.length > 1 && (
+                <div className="route-alt-list">
+                  {routeAlternatives.map((alt, idx) => (
+                    <button
+                      key={`alt-pill-${idx}`}
+                      type="button"
+                      className={`route-alt-card ${idx === selectedRouteIdx ? 'active' : ''}`}
+                      onClick={() => handleSelectRouteAlternative(idx)}
+                    >
+                      <div className="route-alt-card-left">
+                        <strong>{alt.viaLabel || `Opción ${idx + 1}`}</strong>
+                        <span>
+                          {alt.trafficDelayMin >= 10
+                            ? `Tráfico intenso (+${alt.trafficDelayMin} min)`
+                            : alt.trafficDelayMin >= 4
+                              ? `Tráfico moderado (+${alt.trafficDelayMin} min)`
+                              : idx === 0
+                                ? 'Ruta recomendada'
+                                : `Opción ${idx + 1}`}
+                          {alt.etaText ? ` • Llegas ${alt.etaText}` : ''}
+                        </span>
+                      </div>
+                      <div className={`route-alt-card-right traffic-${alt.trafficLevel || 'light'}`}>
+                        <strong>{alt.durationMin} min</strong>
+                        <span>{alt.distanceKm} km</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="steps-list">
                 {route.steps.map((step, idx) => (
@@ -1393,13 +2452,20 @@ export default function App() {
           center={LIMA_CENTER}
           userPosition={userPosition}
           followGps={followGps}
+          drivingView={drivingMode || tripActive}
+          tripActive={tripActive}
           radars={radars}
           trafficIncidents={visibleTrafficIncidents}
-          route={route}
+          route={liveDisplayRoute}
+          routeAlternatives={routeAlternatives}
+          selectedRouteIdx={selectedRouteIdx}
+          onSelectRoute={handleSelectRouteAlternative}
           origin={origin && origin.label !== 'Mi ubicación GPS' ? origin : null}
           destination={destination}
           onConfirmRadar={handleConfirmRadar}
           onReportRemovedRadar={handleReportRemovedRadar}
+          onConfirmTrafficIncident={handleConfirmTrafficIncident}
+          onClearTrafficIncident={handleClearTrafficIncident}
           onUploadRadarPhoto={handleUploadRadarPhoto}
           onMoveRadar={handleMoveRadar}
           repositionMode={repositionMode}
@@ -1414,9 +2480,13 @@ export default function App() {
           gpsActive={gpsActive}
           userPosition={userPosition}
           radarAlert={activeRadarAlert}
+          trafficAlert={activeTrafficAlert}
           activeSpeedLimit={activeSpeedLimit}
-          route={route}
-          nextStep={route?.steps?.[activeStepIdx]}
+          route={liveDisplayRoute}
+          tripActive={tripActive}
+          onStartTrip={handleStartTrip}
+          onStopTrip={handleStopTrip}
+          nextStep={liveNextStep}
           stepIndex={activeStepIdx}
           totalSteps={route?.steps?.length || 0}
           onPrevStep={() => setActiveStepIdx((i) => Math.max(0, i - 1))}
@@ -1479,6 +2549,18 @@ export default function App() {
 
           <button
             type="button"
+            className={`fab ${isRecordingVoice ? 'fab-recording' : 'fab-mic'}`}
+            onClick={toggleVoiceRecording}
+            title={
+              isRecordingVoice
+                ? 'Detener y enviar reporte de voz'
+                : 'Grabar reporte por voz (cámara, policía, accidente)'
+            }
+          >
+            {isRecordingVoice ? <Square size={20} /> : <Mic size={22} />}
+          </button>
+          <button
+            type="button"
             className={`fab ${gpsActive ? 'fab-active' : ''}`}
             onClick={toggleGps}
             title="Activar / centrar GPS"
@@ -1512,7 +2594,16 @@ export default function App() {
 
             <button
               type="button"
-              className="driving-btn primary"
+              className={`driving-btn ${isRecordingVoice ? 'exit' : 'primary'}`}
+              onClick={toggleVoiceRecording}
+            >
+              {isRecordingVoice ? <Square size={22} /> : <Mic size={24} />}
+              <span>{isRecordingVoice ? 'Enviar audio' : 'Grabar voz'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="driving-btn"
               onClick={() => {
                 if (userPosition) {
                   setReportCoords({ lat: userPosition.lat, lng: userPosition.lng });
@@ -1541,6 +2632,20 @@ export default function App() {
           </div>
         )}
 
+        {isRecordingVoice && (
+          <button
+            type="button"
+            className="voice-recording-banner"
+            onClick={toggleVoiceRecording}
+          >
+            <span className="rec-dot" />
+            <div>
+              <strong>Grabando reporte de voz... (toca para enviar)</strong>
+              {voiceTranscriptLive && <small>“{voiceTranscriptLive}”</small>}
+            </div>
+          </button>
+        )}
+
         {toast && <div className="toast-banner">{toast}</div>}
       </main>
 
@@ -1566,6 +2671,82 @@ export default function App() {
           setPermissionsOpen(false);
         }}
       />
+
+      {tripRatingModal && (
+        <div className="modal-backdrop">
+          <form className="trip-rating-modal" onSubmit={handleSubmitTripRating}>
+            <div className="trip-rating-badge">
+              <Flag size={26} />
+            </div>
+            <h3>¡Has llegado a tu destino!</h3>
+            <p className="trip-rating-dest">{tripRatingModal.destinationLabel}</p>
+            <p className="trip-rating-sub">
+              Tu viaje se ha dado por finalizado. ¿Cómo trabajó Radar Perú en esta ruta?
+            </p>
+
+            <div className="star-rating-row" role="radiogroup" aria-label="Calificación del viaje">
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  className={`star-btn ${star <= tripRatingModal.rating ? 'active' : ''}`}
+                  onClick={() =>
+                    setTripRatingModal((prev) => (prev ? { ...prev, rating: star } : prev))
+                  }
+                  aria-label={`${star} estrellas`}
+                >
+                  <Star
+                    size={34}
+                    fill={star <= tripRatingModal.rating ? '#facc15' : 'none'}
+                    stroke={star <= tripRatingModal.rating ? '#facc15' : '#64748b'}
+                  />
+                </button>
+              ))}
+            </div>
+
+            <div className="star-rating-label">
+              {tripRatingModal.rating === 5 && '5 ★ — ¡Excelente!'}
+              {tripRatingModal.rating === 4 && '4 ★ — Muy bien'}
+              {tripRatingModal.rating === 3 && '3 ★ — Aceptable'}
+              {tripRatingModal.rating === 2 && '2 ★ — Regular, puede mejorar'}
+              {tripRatingModal.rating === 1 && '1 ★ — Trabajó muy mal'}
+            </div>
+
+            <input
+              type="text"
+              className="trip-rating-comment"
+              placeholder="Comentario opcional (ej. ruta rápida, tráfico preciso...)"
+              maxLength={250}
+              value={tripRatingModal.comment}
+              onChange={(e) =>
+                setTripRatingModal((prev) =>
+                  prev ? { ...prev, comment: e.target.value } : prev
+                )
+              }
+            />
+
+            <div className="trip-rating-actions">
+              <button
+                type="submit"
+                className="btn-primary trip-rating-submit"
+                disabled={submittingRating}
+              >
+                {submittingRating ? 'Enviando...' : 'Enviar calificación y finalizar'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  finishTripAndReset();
+                  showToast('Viaje finalizado.');
+                }}
+              >
+                Omitir y finalizar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

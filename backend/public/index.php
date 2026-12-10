@@ -13,9 +13,11 @@ require_once __DIR__ . '/../src/Controllers/RadarController.php';
 require_once __DIR__ . '/../src/Controllers/TrafficController.php';
 require_once __DIR__ . '/../src/Controllers/RouteController.php';
 require_once __DIR__ . '/../src/Controllers/SyncController.php';
+require_once __DIR__ . '/../src/Controllers/AdminController.php';
 
 use RadarPeru\Config\Database;
 use RadarPeru\Config\Env;
+use RadarPeru\Controllers\AdminController;
 use RadarPeru\Controllers\RadarController;
 use RadarPeru\Controllers\RouteController;
 use RadarPeru\Controllers\SyncController;
@@ -61,6 +63,7 @@ $radarController = new RadarController($db);
 $trafficController = new TrafficController($db, TrafficServiceFactory::create($db));
 $routeController = new RouteController($db);
 $syncController = new SyncController($db);
+$adminController = new AdminController($db);
 
 // Enrutamiento REST
 if ($uriPath === '/api/radars' && $method === 'GET') {
@@ -83,16 +86,44 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $trafficController->incidents();
 } elseif ($uriPath === '/api/traffic/incidents' && $method === 'POST') {
     $trafficController->reportIncident();
+} elseif (preg_match('#^/api/traffic/incidents/(\d+)/clear$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $trafficController->clearIncident((int) $matches[1]);
+} elseif (preg_match('#^/api/traffic/incidents/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $trafficController->confirmIncident((int) $matches[1]);
 } elseif ($uriPath === '/api/traffic/flow' && $method === 'GET') {
     $trafficController->flow();
+} elseif (preg_match('#^/api/traffic/tile/(\d+)/(\d+)/(\d+)\.png$#', $uriPath, $matches) === 1 && $method === 'GET') {
+    $trafficController->flowTile((int) $matches[1], (int) $matches[2], (int) $matches[3]);
 } elseif ($uriPath === '/api/routes' && $method === 'GET') {
     $routeController->index();
 } elseif ($uriPath === '/api/routes' && $method === 'POST') {
     $routeController->store();
+} elseif ($uriPath === '/api/routes/calculate' && $method === 'GET') {
+    $routeController->calculateLive();
+} elseif ($uriPath === '/api/routes/learn' && $method === 'POST') {
+    $routeController->learnRoute();
+} elseif ($uriPath === '/api/routes/learned' && $method === 'GET') {
+    $routeController->getLearnedRoutes();
 } elseif ($uriPath === '/api/sync/profile' && $method === 'GET') {
     $syncController->getProfile();
 } elseif ($uriPath === '/api/sync/profile' && ($method === 'POST' || $method === 'PUT')) {
     $syncController->upsertProfile();
+} elseif ($uriPath === '/api/admin/telemetry' && $method === 'POST') {
+    $adminController->recordTelemetry();
+} elseif ($uriPath === '/api/admin/overview' && $method === 'GET') {
+    $adminController->overview();
+} elseif ($uriPath === '/api/voice-reports' && $method === 'POST') {
+    $adminController->submitVoiceReport();
+} elseif (preg_match('#^/api/admin/voice-reports/(\d+)/approve$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $adminController->approveVoiceReport((int) $matches[1]);
+} elseif (preg_match('#^/api/admin/voice-reports/(\d+)/reject$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $adminController->rejectVoiceReport((int) $matches[1]);
+} elseif ($uriPath === '/api/trip-ratings' && $method === 'POST') {
+    $adminController->submitTripRating();
+} elseif ($uriPath === '/api/tracks/learned' && $method === 'GET') {
+    $adminController->learnedRoads();
+} elseif ($uriPath === '/api/places/search' && $method === 'GET') {
+    $trafficController->searchPlaces();
 } else {
     Http::error('Ruta no encontrada.', 404, ['path' => $uriPath, 'method' => $method]);
 }
