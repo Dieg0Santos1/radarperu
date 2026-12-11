@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Circle,
   MapContainer,
@@ -65,30 +65,105 @@ const VERIFICATION_META = {
   removed: { label: '🚫 Retirada', className: 'badge-removed' },
 };
 
+const lastSeenFormatter = new Intl.DateTimeFormat('es-PE', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 function formatLastSeen(dateStr) {
   if (!dateStr) return 'Sin registro';
   try {
-    return new Intl.DateTimeFormat('es-PE', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(dateStr.replace(' ', 'T')));
+    return lastSeenFormatter.format(new Date(dateStr.replace(' ', 'T')));
   } catch {
     return dateStr;
   }
 }
 
-function createRadarIcon(type, draggable = false) {
-  const meta = RADAR_META[type] || RADAR_META.speed_camera;
+function createRadarIcon({ color, badge }, draggable = false) {
   return L.divIcon({
     className: 'custom-radar-icon',
-    html: `<div class="radar-pin ${draggable ? 'radar-pin-draggable' : ''}" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
-    iconSize: [34, 34],
-    iconAnchor: [17, 17],
-    popupAnchor: [0, -16],
+    html: `<div class="radar-pin ${draggable ? 'radar-pin-draggable' : ''}" style="background:${color}"><span>${badge}</span></div>`,
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+    popupAnchor: [0, -11],
   });
+}
+
+const radarIcons = Object.fromEntries(
+  Object.entries(RADAR_META).map(([type, meta]) => [
+    type,
+    { normal: createRadarIcon(meta), draggable: createRadarIcon(meta, true) },
+  ])
+);
+
+function RadarMarkers({ radars, repositionMode, renderRadar }) {
+  const map = useMap();
+  const [viewport, setViewport] = useState(() => ({
+    bounds: map.getBounds().pad(0.15),
+    zoom: map.getZoom(),
+  }));
+
+  useEffect(() => {
+    function updateViewport() {
+      setViewport({ bounds: map.getBounds().pad(0.15), zoom: map.getZoom() });
+    }
+
+    map.on('moveend resize', updateViewport);
+    return () => map.off('moveend resize', updateViewport);
+  }, [map]);
+
+  const groups = useMemo(() => {
+    const cells = new Map();
+    const shouldGroup = viewport.zoom < 12 && !repositionMode;
+    for (const radar of radars) {
+      const lat = Number(radar.latitude);
+      const lng = Number(radar.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const position = L.latLng(lat, lng);
+      if (!viewport.bounds.contains(position)) continue;
+
+      if (!shouldGroup) {
+        cells.set(`radar:${radar.id}`, [{ radar, position }]);
+        continue;
+      }
+      const point = map.project(position, viewport.zoom);
+      const key = `${Math.floor(point.x / 36)}:${Math.floor(point.y / 36)}`;
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push({ radar, position });
+    }
+
+    return Array.from(cells, ([key, markers]) => {
+      const first = markers[0];
+      if (markers.length === 1) return first;
+      const { lat, lng } = L.latLngBounds(markers.map(({ position }) => position)).getCenter();
+      return {
+        key,
+        position: [lat, lng],
+        icon: L.divIcon({
+          className: 'radar-cluster',
+          html: String(markers.length),
+          iconSize: [24, 24],
+        }),
+        title: `${markers.length} puntos. Acercar mapa`,
+      };
+    });
+  }, [map, radars, repositionMode, viewport]);
+
+  return groups.map(({ key, radar, position, icon, title }) => radar
+    ? renderRadar(radar, position)
+    : (
+      <Marker
+        key={key}
+        position={position}
+        icon={icon}
+        title={title}
+        alt={title}
+        eventHandlers={{ click: () => map.setView(position, Math.min(12, viewport.zoom + 2)) }}
+      />
+    ));
 }
 
 const userGpsIcon = L.divIcon({
@@ -165,6 +240,7 @@ function createTrafficIcon(category) {
 
 function MapController({
   center,
+  previewPlace,
   followGps,
   drivingView,
   tripActive,
@@ -174,6 +250,12 @@ function MapController({
   onZoomChange,
 }) {
   const map = useMap();
+
+  useEffect(() => {
+    if (previewPlace) {
+      map.setView([previewPlace.lat, previewPlace.lng], Math.max(map.getZoom(), 16));
+    }
+  }, [map, previewPlace]);
 
   useEffect(() => {
     if (followGps && center) {
@@ -248,6 +330,7 @@ function MapClickHandler({ onMapClick }) {
 
 export default function RadarMap({
   center,
+  previewPlace,
   userPosition,
   followGps,
   drivingView = false,
@@ -309,6 +392,7 @@ export default function RadarMap({
 
       <MapController
         center={userPosition || origin || center}
+        previewPlace={previewPlace}
         followGps={followGps}
         drivingView={drivingView}
         tripActive={tripActive}
@@ -436,14 +520,15 @@ export default function RadarMap({
       )}
 
       {/* Radares y controles */}
-      {radars.map((radar) => {
+      <RadarMarkers radars={radars} repositionMode={repositionMode} renderRadar={(radar, position) => {
         const meta = RADAR_META[radar.type] || RADAR_META.speed_camera;
         const vMeta = VERIFICATION_META[radar.verification_status] || VERIFICATION_META.pending;
+        const icons = radarIcons[radar.type] || radarIcons.speed_camera;
         return (
           <Marker
             key={radar.id}
-            position={[Number(radar.latitude), Number(radar.longitude)]}
-            icon={createRadarIcon(radar.type, repositionMode)}
+            position={position}
+            icon={repositionMode ? icons.draggable : icons.normal}
             draggable={repositionMode}
             eventHandlers={
               repositionMode
@@ -519,7 +604,7 @@ export default function RadarMap({
             </Popup>
           </Marker>
         );
-      })}
+      }} />
 
       {/* Incidentes de tráfico comunitario en vivo (y TomTom) */}
       {showTrafficLayer &&

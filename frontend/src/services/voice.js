@@ -4,6 +4,7 @@
  */
 
 let speakTimer = null;
+export const VOICE_STARTED_EVENT = 'radarperu:voice-started';
 
 function pickSpanishVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -50,6 +51,9 @@ export function speakSpanish(text, { interrupt = false } = {}) {
       utterance.rate = 1.02;
       utterance.pitch = 1.0;
       utterance.volume = 1.0;
+      utterance.onstart = () => {
+        window.dispatchEvent(new CustomEvent(VOICE_STARTED_EVENT, { detail: text }));
+      };
       window.speechSynthesis.speak(utterance);
     } catch {
       // silencioso si el dispositivo bloquea síntesis de voz

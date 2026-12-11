@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { CircleMarker, MapContainer, Popup, TileLayer } from 'react-leaflet';
-import { approveVoiceReport, fetchAdminOverview, rejectVoiceReport } from '../services/api';
+import { approveVoiceReport, deleteVoiceReport, fetchAdminOverview, rejectVoiceReport } from '../services/api';
 
 const PERM_LABEL = {
   granted: 'Sí',
@@ -24,6 +24,25 @@ const PERM_LABEL = {
   prompt: 'Pend.',
   unsupported: 'N/D',
 };
+
+function VoiceReportAudio({ url }) {
+  const [failed, setFailed] = useState(false);
+  if (!url) return <p className="error-text">Este reporte no tiene un archivo de audio.</p>;
+
+  return (
+    <>
+      <audio
+        controls
+        preload="none"
+        src={url}
+        className="admin-audio-player"
+        onError={() => setFailed(true)}
+        onPlaying={() => setFailed(false)}
+      />
+      {failed && <p role="status" className="error-text">No se pudo reproducir el archivo de este reporte.</p>}
+    </>
+  );
+}
 
 function DeviceIcon({ type }) {
   if (type === 'mobile') return <Smartphone size={16} />;
@@ -122,6 +141,21 @@ export default function AdminPage() {
       await loadOverview(unlockedPin);
     } catch (err) {
       setError(err.message || 'No se pudo rechazar el reporte');
+    } finally {
+      setBusyVoiceId(null);
+    }
+  };
+
+  const handleDeleteVoice = async (vr) => {
+    if (!window.confirm('¿Eliminar permanentemente este audio y su registro?')) {
+      return;
+    }
+    setBusyVoiceId(vr.id);
+    try {
+      await deleteVoiceReport(vr.id, unlockedPin);
+      await loadOverview(unlockedPin);
+    } catch (err) {
+      setError(err.message || 'No se pudo eliminar el audio');
     } finally {
       setBusyVoiceId(null);
     }
@@ -238,7 +272,7 @@ export default function AdminPage() {
                 className={tab === 'voice' ? 'active' : ''}
                 onClick={() => setTab('voice')}
               >
-                <Mic size={14} /> Audios ({summary.pending_voice_reports ?? 0})
+                <Mic size={14} /> Audios ({voiceReports.length})
               </button>
               <button
                 type="button"
@@ -415,8 +449,20 @@ export default function AdminPage() {
                           )}
                         </div>
 
-                        {vr.audio_url && (
-                          <audio controls preload="none" src={vr.audio_url} className="admin-audio-player" />
+                        <VoiceReportAudio key={vr.audio_url} url={vr.audio_url} />
+
+                        {!isPending && (
+                          <div className="admin-voice-actions" style={{ marginTop: 8 }}>
+                            <button
+                              type="button"
+                              className="btn-removed-popup"
+                              disabled={busyVoiceId === vr.id}
+                              onClick={() => handleDeleteVoice(vr)}
+                            >
+                              <Trash2 size={14} />
+                              <span>{busyVoiceId === vr.id ? 'Eliminando...' : 'Eliminar audio'}</span>
+                            </button>
+                          </div>
                         )}
 
                         {isPending && (

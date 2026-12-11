@@ -453,35 +453,36 @@ final class AdminController
             Http::error('Coordenadas GPS requeridas.', 422);
         }
 
-        $audioUrl = null;
-        if (isset($_FILES['audio']) && is_array($_FILES['audio']) && ($_FILES['audio']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
-            $file = $_FILES['audio'];
-            if (($file['size'] ?? 0) <= 6 * 1024 * 1024) {
-                $docRoot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
-                $basePublic = $docRoot !== '' && is_dir($docRoot)
-                    ? $docRoot
-                    : dirname(__DIR__, 2) . '/public';
-                $uploadDir = $basePublic . '/uploads/voice';
-                if (!is_dir($uploadDir)) {
-                    @mkdir($uploadDir, 0755, true);
-                }
-
-                $origName = strtolower((string) ($file['name'] ?? 'audio.webm'));
-                $ext = 'webm';
-                if (str_ends_with($origName, '.mp4') || str_ends_with($origName, '.m4a')) {
-                    $ext = 'm4a';
-                } elseif (str_ends_with($origName, '.ogg')) {
-                    $ext = 'ogg';
-                } elseif (str_ends_with($origName, '.wav')) {
-                    $ext = 'wav';
-                }
-
-                $filename = sprintf('voice_%d_%s.%s', time(), bin2hex(random_bytes(4)), $ext);
-                if (@move_uploaded_file((string) $file['tmp_name'], $uploadDir . '/' . $filename)) {
-                    $audioUrl = '/uploads/voice/' . $filename;
-                }
-            }
+        $file = $_FILES['audio'] ?? null;
+        $uploadError = $file['error'] ?? UPLOAD_ERR_NO_FILE;
+        if ($uploadError === UPLOAD_ERR_INI_SIZE || $uploadError === UPLOAD_ERR_FORM_SIZE || ($file['size'] ?? 0) > 6 * 1024 * 1024) {
+            Http::error('El audio supera el tamaño máximo de carga.', 413);
         }
+        if ($uploadError !== UPLOAD_ERR_OK || ($file['size'] ?? 0) <= 0) {
+            Http::error('No se recibió una grabación de audio válida.', 422);
+        }
+
+        $ext = strtolower(pathinfo((string) $file['name'], PATHINFO_EXTENSION));
+        if ($ext === 'mp4') {
+            $ext = 'm4a';
+        }
+        if (!in_array($ext, ['webm', 'm4a', 'ogg', 'wav'], true)) {
+            Http::error('Formato de audio no admitido.', 415);
+        }
+
+        $docRoot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
+        $basePublic = $docRoot !== '' && is_dir($docRoot) ? $docRoot : dirname(__DIR__, 2) . '/public';
+        $uploadDir = $basePublic . '/uploads/voice';
+        if (!is_dir($uploadDir) && !@mkdir($uploadDir, 0755, true) && !is_dir($uploadDir)) {
+            Http::error('No se pudo preparar la carpeta de audios.', 500);
+        }
+
+        $filename = sprintf('voice_%d_%s.%s', time(), bin2hex(random_bytes(4)), $ext);
+        $audioPath = $uploadDir . '/' . $filename;
+        if (!@move_uploaded_file((string) $file['tmp_name'], $audioPath)) {
+            Http::error('El servidor no pudo guardar la grabación.', 500);
+        }
+        $audioUrl = '/uploads/voice/' . $filename;
 
         $email = isset($_POST['email']) ? mb_strtolower(trim((string) $_POST['email'])) : null;
         if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
@@ -610,6 +611,37 @@ final class AdminController
         $upd = $this->db->prepare('UPDATE voice_reports SET status = "rejected" WHERE id = :id');
         $upd->execute([':id' => $id]);
         Http::json(['ok' => true, 'message' => 'Reporte de voz rechazado.']);
+    }
+
+    public function deleteVoiceReport(int $id): void
+    {
+        $this->assertAdminPin();
+
+        $sel = $this->db->prepare('SELECT id, audio_url FROM voice_reports WHERE id = :id LIMIT 1');
+        $sel->execute([':id' => $id]);
+        $vr = $sel->fetch();
+        if (!$vr) {
+            Http::error('Audio no encontrado.', 404);
+        }
+
+        // Eliminar también el archivo físico si está en /uploads/voice/
+        $audioUrl = (string) ($vr['audio_url'] ?? '');
+        if ($audioUrl !== '' && str_starts_with($audioUrl, '/uploads/voice/')) {
+            $safeName = basename($audioUrl);
+            $docRoot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
+            $basePublic = $docRoot !== '' && is_dir($docRoot)
+                ? $docRoot
+                : dirname(__DIR__, 2) . '/public';
+            $filePath = $basePublic . '/uploads/voice/' . $safeName;
+            if (is_file($filePath)) {
+                @unlink($filePath);
+            }
+        }
+
+        $del = $this->db->prepare('DELETE FROM voice_reports WHERE id = :id');
+        $del->execute([':id' => $id]);
+
+        Http::json(['ok' => true, 'message' => 'Audio eliminado correctamente.']);
     }
 
     public function submitTripRating(): void

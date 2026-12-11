@@ -118,6 +118,11 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $adminController->approveVoiceReport((int) $matches[1]);
 } elseif (preg_match('#^/api/admin/voice-reports/(\d+)/reject$#', $uriPath, $matches) === 1 && $method === 'POST') {
     $adminController->rejectVoiceReport((int) $matches[1]);
+} elseif (
+    (preg_match('#^/api/admin/voice-reports/(\d+)/delete$#', $uriPath, $matches) === 1 && $method === 'POST') ||
+    (preg_match('#^/api/admin/voice-reports/(\d+)$#', $uriPath, $matches) === 1 && $method === 'DELETE')
+) {
+    $adminController->deleteVoiceReport((int) $matches[1]);
 } elseif ($uriPath === '/api/trip-ratings' && $method === 'POST') {
     $adminController->submitTripRating();
 } elseif ($uriPath === '/api/tracks/learned' && $method === 'GET') {

@@ -105,6 +105,16 @@ import {
 } from './services/voice';
 
 const LIMA_CENTER = { lat: -12.046374, lng: -77.042793, label: 'Centro de Lima' };
+const SPEED_CORRECTIONS_KEY = 'radarperu.speedCorrections';
+
+function loadSpeedCorrections() {
+  try {
+    const corrections = JSON.parse(localStorage.getItem(SPEED_CORRECTIONS_KEY) || '[]');
+    return Array.isArray(corrections) ? corrections : [];
+  } catch {
+    return [];
+  }
+}
 
 function getStepIcon(step) {
   if (step.maneuverType === 'arrive') return <Flag size={15} />;
@@ -142,7 +152,9 @@ export default function App() {
   const [activeRadarAlert, setActiveRadarAlert] = useState(null);
   const [activeTrafficAlert, setActiveTrafficAlert] = useState(null);
   const [roadSpeedInfo, setRoadSpeedInfo] = useState(null);
+  const [speedCorrections, setSpeedCorrections] = useState(loadSpeedCorrections);
   const lastRoadLookupRef = useRef({ lat: null, lng: null, at: 0 });
+  const roadLookupControllerRef = useRef(null);
 
   // Planificador: punto de salida (origen) y punto de llegada (destino)
   const [originQuery, setOriginQuery] = useState('');
@@ -151,6 +163,9 @@ export default function App() {
 
   const [destQuery, setDestQuery] = useState('');
   const [destResults, setDestResults] = useState([]);
+  const [previewPlace, setPreviewPlace] = useState(null);
+  const [calculatingDirections, setCalculatingDirections] = useState(false);
+  const routeRequestRef = useRef(0);
   const [destination, setDestination] = useState(null);
 
   const [searchingTarget, setSearchingTarget] = useState(null);
@@ -551,14 +566,15 @@ export default function App() {
       return;
     }
 
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       showToast('Este navegador no permite grabar audio');
       return;
     }
 
     const capturedCoords = userPosition || origin || LIMA_CENTER;
+    let stream;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       setPermStatuses((prev) => ({ ...prev, audio: 'granted' }));
 
       const mimeType =
@@ -572,7 +588,7 @@ export default function App() {
         ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
 
-      voiceRecRef.current = {
+      const rec = {
         recorder,
         stream,
         recognition: null,
@@ -581,27 +597,41 @@ export default function App() {
         coords: capturedCoords,
         timer: null,
       };
+      voiceRecRef.current = rec;
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
-          voiceRecRef.current.chunks.push(ev.data);
+          rec.chunks.push(ev.data);
         }
       };
 
-      recorder.onstop = async () => {
-        const rec = voiceRecRef.current;
-        if (rec.stream) {
-          rec.stream.getTracks().forEach((t) => t.stop());
-        }
-        setIsRecordingVoice(false);
+      let recordingFailed = false;
+      recorder.onerror = () => {
+        recordingFailed = true;
+        showToast('Falló la grabación del micrófono. Inténtalo de nuevo.');
+      };
 
-        const audioBlob = new Blob(rec.chunks, { type: mimeType || 'audio/webm' });
+      recorder.onstop = async () => {
+        clearTimeout(rec.timer);
+        rec.recognition?.abort();
+        rec.stream.getTracks().forEach((track) => track.stop());
+        setIsRecordingVoice(false);
+        setVoiceTranscriptLive('');
+
+        if (recordingFailed) return;
+        const audioType = rec.chunks[0]?.type || recorder.mimeType || mimeType || 'audio/webm';
+        const audioBlob = new Blob(rec.chunks, { type: audioType });
+        if (!audioBlob.size) {
+          showToast('El micrófono no generó audio. Vuelve a grabar el reporte.');
+          return;
+        }
         const transcript = (rec.transcript || '').trim();
         const { suggestedType, suggestedSpeed } = classifyVoiceTranscript(transcript);
         const pos = rec.coords || userPosition || origin || LIMA_CENTER;
 
         const formData = new FormData();
-        const ext = (mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+        const format = audioType.toLowerCase().split(';')[0].split('/')[1];
+        const ext = format === 'mp4' ? 'm4a' : format === 'x-wav' ? 'wav' : format;
         formData.append('audio', audioBlob, `reporte.${ext}`);
         formData.append('latitude', String(pos.lat));
         formData.append('longitude', String(pos.lng));
@@ -622,7 +652,8 @@ export default function App() {
         setVoiceTranscriptLive('');
         showToast('Enviando reporte de voz al Panel Admin...');
         try {
-          await submitVoiceReport(formData);
+          const report = await submitVoiceReport(formData);
+          if (!report.audio_url) throw new Error('El servidor no guardó la grabación.');
           showToast('🎤 Reporte de voz enviado al Panel Admin');
           if (voiceAlerts) {
             speakSpanish('Reporte de voz enviado al panel de administración.', { interrupt: true });
@@ -631,6 +662,8 @@ export default function App() {
           showToast(`No se pudo enviar el audio: ${err?.message || 'error'}`);
         }
       };
+
+      recorder.start();
 
       // Iniciar transcripción en vivo si el navegador soporta SpeechRecognition
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -645,17 +678,16 @@ export default function App() {
             for (let i = 0; i < event.results.length; i += 1) {
               full += `${event.results[i][0].transcript} `;
             }
-            voiceRecRef.current.transcript = full.trim();
+            rec.transcript = full.trim();
             setVoiceTranscriptLive(full.trim());
           };
           recognition.start();
-          voiceRecRef.current.recognition = recognition;
+          rec.recognition = recognition;
         } catch {
           // Si SpeechRecognition no arranca, el audio igual se graba
         }
       }
 
-      recorder.start();
       setIsRecordingVoice(true);
       setVoiceTranscriptLive('');
       showToast('🎤 Grabando reporte... habla y toca de nuevo para enviar');
@@ -665,6 +697,7 @@ export default function App() {
         stopVoiceRecording();
       }, 20000);
     } catch {
+      stream?.getTracks().forEach((track) => track.stop());
       showToast('Activa el permiso de micrófono para grabar reportes por voz');
     }
   };
@@ -701,6 +734,8 @@ export default function App() {
       };
       setDestination(shared);
       setDestQuery(shared.label);
+      setPreviewPlace(shared);
+      setFollowGps(false);
       showToast('Ubicación compartida cargada en el mapa');
     }
   }, [showToast]);
@@ -743,10 +778,14 @@ export default function App() {
     [userPosition, radars]
   );
 
-  // Consultar límite real de la vía en OpenStreetMap (Overpass) según posición GPS u origen
+  useEffect(() => () => roadLookupControllerRef.current?.abort(), []);
+
+  // Consultar la vía según la posición GPS o el origen.
   useEffect(() => {
     const targetPos = userPosition || origin;
     if (!targetPos) {
+      roadLookupControllerRef.current?.abort();
+      lastRoadLookupRef.current = { lat: null, lng: null, at: 0 };
       setRoadSpeedInfo(null);
       return;
     }
@@ -759,38 +798,66 @@ export default function App() {
         : Infinity;
     const elapsedMs = now - prev.at;
 
-    if (prev.at > 0 && movedMeters < 45 && (elapsedMs < 6000 || movedMeters < 20)) {
+    if (prev.at > 0 && (elapsedMs < 2500 || (movedMeters < 45 && elapsedMs < 15000))) {
       return;
     }
 
     lastRoadLookupRef.current = { lat: targetPos.lat, lng: targetPos.lng, at: now };
+    roadLookupControllerRef.current?.abort();
     const controller = new AbortController();
+    roadLookupControllerRef.current = controller;
 
     fetchRoadSpeedLimit(targetPos.lat, targetPos.lng, controller.signal)
       .then((info) => {
-        if (info) setRoadSpeedInfo(info);
+        if (!controller.signal.aborted) {
+          setRoadSpeedInfo(info ? { ...info, lookupPosition: targetPos } : null);
+        }
       })
       .catch(() => {
         // Silencioso: si Overpass falla o se aborta, se usa el respaldo por nombre de vía
       });
 
-    return () => controller.abort();
   }, [gpsActive, userPosition, origin]);
 
-  // Límite vigente: radar cercano (<= 350 m) -> OSM maxspeed/vía -> nombre de vía en ruta -> 30 km/h (calle)
   const activeSpeedLimit = useMemo(() => {
-    if (nearestRadar && nearestRadar.distanceMeters <= 350 && nearestRadar.speed_limit_kmh) {
-      return Number(nearestRadar.speed_limit_kmh);
-    }
-    if (roadSpeedInfo?.speedLimit) {
-      return roadSpeedInfo.speedLimit;
+    const position = userPosition || origin;
+    if (position && roadSpeedInfo) {
+      const currentWay = distanceToPolylineMeters(position, roadSpeedInfo.geometry) <= 25;
+      if (currentWay) {
+        const corrections = speedCorrections.filter((correction) => correction.wayId === roadSpeedInfo.wayId);
+        const localSchool = corrections.some((correction) => correction.school &&
+          haversineMeters(position.lat, position.lng, correction.lat, correction.lng) <= 80);
+        const reportedSchool = radars.some((radar) => {
+          if (radar.type !== 'school_zone') return false;
+          const lat = Number(radar.latitude);
+          const lng = Number(radar.longitude);
+          return haversineMeters(position.lat, position.lng, lat, lng) <= 80 &&
+            distanceToPolylineMeters({ lat, lng }, roadSpeedInfo.geometry) <= 25;
+        });
+        if (localSchool || reportedSchool) return 30;
+
+        const correction = corrections.find((item) => !item.school);
+        return correction?.speedLimit ?? roadSpeedInfo.speedLimit;
+      }
+      const lookup = roadSpeedInfo.lookupPosition;
+      if (!roadSpeedInfo.geometry && haversineMeters(position.lat, position.lng, lookup.lat, lookup.lng) <= 45) {
+        return roadSpeedInfo.speedLimit;
+      }
     }
     const currentStepRoad = route?.steps?.[activeStepIdx]?.roadName;
     if (currentStepRoad) {
       return inferSpeedLimitFromRoad({ roadName: currentStepRoad });
     }
     return 30;
-  }, [nearestRadar, roadSpeedInfo, route, activeStepIdx]);
+  }, [userPosition, origin, roadSpeedInfo, speedCorrections, radars, route, activeStepIdx]);
+
+  function saveSpeedCorrection(correction, previous) {
+    const next = speedCorrections.filter((item) => item !== previous);
+    if (correction) next.push(correction);
+    localStorage.setItem(SPEED_CORRECTIONS_KEY, JSON.stringify(next));
+    setSpeedCorrections(next);
+    showToast(correction ? 'Límite guardado en este dispositivo' : 'Corrección retirada');
+  }
 
   // Radar a <= 300 m delante del vehículo en su misma vía (y sobre la ruta si hay ruta marcada)
   const upcomingRadar = useMemo(
@@ -1238,10 +1305,12 @@ export default function App() {
   const calculateRoute = useCallback(
     async (customOrigin, customDest, options = {}) => {
       const { preserveFollow = false, modeOverride = null } = options;
+      const requestId = ++routeRequestRef.current;
       const activeMode = modeOverride || travelMode;
       unlockVoiceGuidance();
       const hasTypedOrigin = Boolean(originQuery.trim()) && Boolean(origin);
       const start = customOrigin || (hasTypedOrigin ? origin : await resolveCurrentOrigin());
+      if (requestId !== routeRequestRef.current) return;
       const end = customDest || destination;
       if (!end) {
         setRouteError('Selecciona un punto de llegada para trazar la ruta.');
@@ -1256,6 +1325,7 @@ export default function App() {
           travelMode: activeMode,
           userEmail: gmailAccount?.email || '',
         });
+        if (requestId !== routeRequestRef.current) return;
         setOrigin(start);
         if (!originQuery.trim() || !customOrigin) {
           setOriginQuery(start.label || 'Mi ubicación actual');
@@ -1292,7 +1362,7 @@ export default function App() {
           duration_min: computed.durationMin,
         }).catch(() => {});
       } catch (err) {
-        setRouteError(err.message);
+        if (requestId === routeRequestRef.current) setRouteError(err.message);
       } finally {
         reroutingRef.current = false;
       }
@@ -1300,12 +1370,39 @@ export default function App() {
     [origin, destination, originQuery, trafficIncidents, learnedCells, travelMode, gmailAccount?.email, resolveCurrentOrigin, showToast]
   );
 
+  const resetDirections = () => {
+    routeRequestRef.current += 1;
+    setRoute(null);
+    setRouteAlternatives([]);
+    setSelectedRouteIdx(0);
+    setActiveStepIdx(0);
+    setTripActive(false);
+    setRouteError('');
+    setCalculatingDirections(false);
+    routeProgressIdxRef.current = 0;
+  };
+
+  const handleGetDirections = async () => {
+    if (!destination || calculatingDirections) return;
+    setCalculatingDirections(true);
+    const requestId = routeRequestRef.current + 1;
+    try {
+      await calculateRoute(originQuery.trim() && origin ? origin : null, destination);
+    } finally {
+      if (requestId === routeRequestRef.current) setCalculatingDirections(false);
+    }
+  };
+
   const handleChangeTravelMode = (mode) => {
+    if (mode === travelMode) return;
     setTravelMode(mode);
-    if (destination) {
+    if (tripActive && destination) {
       calculateRoute(originQuery.trim() && origin ? origin : null, destination, {
         modeOverride: mode,
       });
+    } else {
+      resetDirections();
+      if (destination) setPreviewPlace({ ...destination });
     }
   };
 
@@ -1534,7 +1631,7 @@ export default function App() {
 
   // Recálculo automático si el vehículo se desvía más de 55 m de la ruta
   useEffect(() => {
-    if (!gpsActive || !userPosition || !route?.polyline?.length || !destination) return;
+    if (!tripActive || !gpsActive || !userPosition || !route?.polyline?.length || !destination) return;
     if ((userPosition.accuracy ?? 20) > 40) return;
     if (reroutingRef.current) return;
 
@@ -1551,7 +1648,7 @@ export default function App() {
       }
       calculateRoute(userPosition, destination, { preserveFollow: true });
     }
-  }, [gpsActive, userPosition, route, destination, voiceAlerts, calculateRoute, showToast]);
+  }, [tripActive, gpsActive, userPosition, route, destination, voiceAlerts, calculateRoute, showToast]);
 
   // Combina sitios guardados (Casa, Trabajo, Favoritos), cronología sincronizada por Gmail y búsquedas recientes
   const getSyncedSuggestions = useCallback(
@@ -1650,11 +1747,13 @@ export default function App() {
           setSearchNote(describeSearchHint(q));
           if (explicit) showToast('No se encontraron direcciones');
         }
+        return places;
       } catch (err) {
         if (seq === searchSeqRef.current) {
           if (localMatches.length) {
             if (target === 'origin') setOriginResults(localMatches);
             else setDestResults(localMatches);
+            return localMatches;
           } else {
             setSearchNote(err?.message || 'No se pudo completar la búsqueda.');
           }
@@ -1704,10 +1803,14 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [destQuery, getSyncedSuggestions, runSearch]);
 
-  const handleSearchPlace = (target, e) => {
+  const handleSearchPlace = async (target, e) => {
     e.preventDefault();
     typingRef.current = null;
-    runSearch(target, target === 'origin' ? originQuery : destQuery, { explicit: true });
+    const places = await runSearch(target, target === 'origin' ? originQuery : destQuery, { explicit: true });
+    if (places?.length === 1 && !typingRef.current) {
+      if (target === 'origin') handleSelectOrigin(places[0]);
+      else handleSelectDestination(places[0]);
+    }
   };
 
   const showRecentPlaces = (target) => {
@@ -1731,20 +1834,24 @@ export default function App() {
 
   const handleSelectOrigin = (place) => {
     finishPlacePick(place);
+    resetDirections();
     setOrigin(place);
     setOriginQuery(place.label);
     setOriginResults([]);
-    if (destination) {
-      calculateRoute(place, destination);
-    }
+    setFollowGps(false);
+    setPreviewPlace({ ...place });
+    setMobileSheetOpen(false);
   };
 
   const handleSelectDestination = (place) => {
     finishPlacePick(place);
+    resetDirections();
     setDestination(place);
     setDestQuery(place.label);
     setDestResults([]);
-    calculateRoute(originQuery.trim() && origin ? origin : null, place);
+    setFollowGps(false);
+    setPreviewPlace({ ...place });
+    setMobileSheetOpen(false);
   };
 
   const handleSwapPoints = () => {
@@ -1759,9 +1866,9 @@ export default function App() {
     setOriginQuery(prevDestQ);
     setDestQuery(prevOriginQ);
 
-    if (prevDest && prevOrigin) {
-      calculateRoute(prevDest, prevOrigin);
-    }
+    resetDirections();
+    setFollowGps(false);
+    setPreviewPlace(prevOrigin || prevDest);
   };
 
   const handleMapClick = (coords) => {
@@ -1777,12 +1884,9 @@ export default function App() {
         lng: coords.lng,
         label: `Salida (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`,
       };
-      setOrigin(picked);
-      setOriginQuery(picked.label);
-      setOriginResults([]);
+      handleSelectOrigin(picked);
       setMapPickTarget(null);
       showToast('Punto de salida fijado en el mapa');
-      if (destination) calculateRoute(picked, destination);
       return;
     }
 
@@ -1792,11 +1896,8 @@ export default function App() {
         lng: coords.lng,
         label: `Llegada (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`,
       };
-      setDestination(picked);
-      setDestQuery(picked.label);
-      setDestResults([]);
+      handleSelectDestination(picked);
       setMapPickTarget(null);
-      calculateRoute(originQuery.trim() && origin ? origin : null, picked);
       return;
     }
 
@@ -1826,10 +1927,8 @@ export default function App() {
       lng: Number(place.lng),
       label: place.name || place.label,
     };
-    setDestination(target);
-    setDestQuery(target.label);
+    handleSelectDestination(target);
     setMenuOpen(false);
-    calculateRoute(originQuery.trim() && origin ? origin : null, target);
   };
 
   const handleSavePlaceHere = async (placeId) => {
@@ -2231,9 +2330,9 @@ export default function App() {
                 type="button"
                 className="use-gps-link"
                 onClick={() => {
+                  resetDirections();
                   setOrigin(userPosition);
                   setOriginQuery('Mi ubicación GPS');
-                  if (destination) calculateRoute(userPosition, destination);
                 }}
               >
                 <LocateFixed size={13} />
@@ -2254,19 +2353,18 @@ export default function App() {
                     {formatDuration(route.durationMin)} • {route.distanceKm} km
                     {route.etaText ? ` • Llegas ${route.etaText}` : ''}
                   </p>
+                  {route.liveTraffic === false && route.travelMode !== 'walking' && (
+                    <p>Tiempo estimado sin tráfico en vivo</p>
+                  )}
                 </div>
                 <button
                   type="button"
                   className="btn-clear-route"
                   onClick={() => {
-                    setRoute(null);
-                    setRouteAlternatives([]);
-                    setSelectedRouteIdx(0);
+                    resetDirections();
                     setDestination(null);
                     setDestQuery('');
-                    setActiveStepIdx(0);
-                    setTripActive(false);
-                    routeProgressIdxRef.current = 0;
+                    setPreviewPlace(null);
                   }}
                 >
                   Limpiar
@@ -2294,7 +2392,9 @@ export default function App() {
                       <div className="route-alt-card-left">
                         <strong>{alt.viaLabel || `Opción ${idx + 1}`}</strong>
                         <span>
-                          {alt.trafficDelayMin >= 10
+                          {alt.liveTraffic === false && alt.travelMode !== 'walking'
+                            ? 'Sin tráfico en vivo'
+                            : alt.trafficDelayMin >= 10
                             ? `Tráfico intenso (+${alt.trafficDelayMin} min)`
                             : alt.trafficDelayMin >= 4
                               ? `Tráfico moderado (+${alt.trafficDelayMin} min)`
@@ -2454,6 +2554,7 @@ export default function App() {
       <main className="map-stage">
         <RadarMap
           center={LIMA_CENTER}
+          previewPlace={previewPlace}
           userPosition={userPosition}
           followGps={followGps}
           drivingView={drivingMode || tripActive}
@@ -2481,6 +2582,9 @@ export default function App() {
         />
 
         <NavigationHud
+          onGetDirections={destination && destQuery === destination.label && !route ? handleGetDirections : null}
+          calculatingDirections={calculatingDirections}
+          directionsError={routeError}
           gpsActive={gpsActive}
           userPosition={userPosition}
           radarAlert={activeRadarAlert}
@@ -2504,7 +2608,7 @@ export default function App() {
           <div className="rotate-controls" title="Girar mapa (en celular también con 2 dedos; en PC con Shift + mouse)">
             <button
               type="button"
-              className="fab fab-sm"
+              className="fab fab-sm map-rotate-button"
               onClick={() => {
                 setAutoRotateGps(false);
                 setBearing((b) => b - 30);
@@ -2539,7 +2643,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="fab fab-sm"
+              className="fab fab-sm map-rotate-button"
               onClick={() => {
                 setAutoRotateGps(false);
                 setBearing((b) => b + 30);
@@ -2659,6 +2763,8 @@ export default function App() {
           onClose={() => setReportCoords(null)}
           onSubmitRadar={handleCreateRadar}
           onSubmitTraffic={handleCreateTraffic}
+          speedCorrections={speedCorrections}
+          onSaveSpeedCorrection={saveSpeedCorrection}
         />
       )}
 

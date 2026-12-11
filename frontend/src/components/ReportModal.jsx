@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { fetchRoadSpeedLimit, haversineMeters } from '../services/navigation';
 
 const DEPARTMENTS = [
   'Lima',
@@ -14,8 +15,39 @@ const DEPARTMENTS = [
   'Ica',
 ];
 
-export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTraffic }) {
-  const [mode, setMode] = useState('traffic'); // 'traffic' | 'radar'
+export default function ReportModal({
+  coords, onClose, onSubmitRadar, onSubmitTraffic, speedCorrections, onSaveSpeedCorrection,
+}) {
+  const [mode, setMode] = useState('traffic');
+  const [selectedRoad, setSelectedRoad] = useState(null);
+  const [roadError, setRoadError] = useState('');
+  const [correctedLimit, setCorrectedLimit] = useState(null);
+  const [school, setSchool] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'limit') return;
+    const controller = new AbortController();
+    setSelectedRoad(null);
+    setRoadError('');
+    fetchRoadSpeedLimit(coords.lat, coords.lng, controller.signal)
+      .then((road) => {
+        if (controller.signal.aborted) return;
+        if (!road?.wayId) {
+          setRoadError('No se pudo identificar el tramo. Vuelve a intentarlo marcando la vía en el mapa.');
+          return;
+        }
+        setSelectedRoad(road);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRoadError('No se pudo consultar la vía. Inténtalo de nuevo.');
+      });
+    return () => controller.abort();
+  }, [mode, coords]);
+
+  const existingCorrection = selectedRoad && speedCorrections.find((item) =>
+    item.wayId === selectedRoad.wayId && item.school === school &&
+    (!school || haversineMeters(coords.lat, coords.lng, item.lat, item.lng) <= 80)
+  );
 
   // Campos de radar/control
   const [title, setTitle] = useState('');
@@ -37,7 +69,16 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
     e.preventDefault();
     setSaving(true);
     try {
-      if (mode === 'radar') {
+      if (mode === 'limit') {
+        if (!selectedRoad) return;
+        onSaveSpeedCorrection({
+          wayId: selectedRoad.wayId,
+          speedLimit: school ? 30 : Number(correctedLimit ?? existingCorrection?.speedLimit),
+          school,
+          lat: coords.lat,
+          lng: coords.lng,
+        }, existingCorrection);
+      } else if (mode === 'radar') {
         if (!title.trim()) return;
         await onSubmitRadar(
           {
@@ -45,7 +86,7 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
             type,
             latitude: coords.lat,
             longitude: coords.lng,
-            speed_limit_kmh: speedLimit ? Number(speedLimit) : null,
+            speed_limit_kmh: type === 'school_zone' ? 30 : (speedLimit ? Number(speedLimit) : null),
             department,
             road_name: roadName.trim(),
             description: description.trim(),
@@ -63,6 +104,9 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
         });
       }
       onClose();
+    } catch (error) {
+      if (mode !== 'limit') throw error;
+      setRoadError('No se pudo guardar la corrección en este dispositivo.');
     } finally {
       setSaving(false);
     }
@@ -93,6 +137,9 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
           >
             📷 Radar / Control
           </button>
+          <button type="button" className={mode === 'limit' ? 'active' : ''} onClick={() => setMode('limit')}>
+            Corregir límite
+          </button>
         </div>
 
         <p className="modal-coords">
@@ -100,7 +147,46 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
         </p>
 
         <form onSubmit={handleSubmit} className="modal-form">
-          {mode === 'traffic' ? (
+          {mode === 'limit' ? (
+            <>
+              {roadError && <p role="alert" className="error-text">{roadError}</p>}
+              {!roadError && !selectedRoad && <p>Identificando el tramo…</p>}
+              {selectedRoad && (
+                <>
+                  <p>Tramo: <strong>{selectedRoad.roadName || 'Vía sin nombre'}</strong></p>
+                  <label>
+                    Tipo de corrección
+                    <select value={school ? 'school' : 'road'} onChange={(e) => {
+                      setSchool(e.target.value === 'school');
+                      setCorrectedLimit(null);
+                    }}>
+                      <option value="road">Límite señalizado del tramo</option>
+                      <option value="school">Zona escolar (30 km/h)</option>
+                    </select>
+                  </label>
+                  {!school && (
+                    <label>
+                      Límite señalizado (km/h)
+                      <input type="number" required min="10" max="130"
+                        value={correctedLimit ?? existingCorrection?.speedLimit ?? ''}
+                        onChange={(e) => setCorrectedLimit(e.target.value)} />
+                    </label>
+                  )}
+                  <p>{school ? 'Se aplica cerca del punto marcado, sobre esta vía.' : 'Se aplica a este tramo del mapa.'} Se guarda en este dispositivo.</p>
+                  {existingCorrection && (
+                    <button type="button" className="btn-secondary" onClick={() => {
+                      try {
+                        onSaveSpeedCorrection(null, existingCorrection);
+                        onClose();
+                      } catch {
+                        setRoadError('No se pudo retirar la corrección.');
+                      }
+                    }}>Quitar corrección</button>
+                  )}
+                </>
+              )}
+            </>
+          ) : mode === 'traffic' ? (
             <>
               <div className="form-row">
                 <label>
@@ -180,7 +266,8 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
                     type="number"
                     min="10"
                     max="130"
-                    value={speedLimit}
+                    value={type === 'school_zone' ? '30' : speedLimit}
+                    disabled={type === 'school_zone'}
                     onChange={(e) => setSpeedLimit(e.target.value)}
                   />
                 </label>
@@ -234,8 +321,8 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
             <button type="button" className="btn-secondary" onClick={onClose}>
               Cancelar
             </button>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? 'Publicando...' : 'Publicar en vivo'}
+            <button type="submit" className="btn-primary" disabled={saving || (mode === 'limit' && !selectedRoad)}>
+              {mode === 'limit' ? 'Guardar corrección' : saving ? 'Publicando...' : 'Publicar en vivo'}
             </button>
           </div>
         </form>

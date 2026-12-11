@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { AlertTriangle, Compass, Navigation, OctagonAlert } from 'lucide-react';
 import { formatDistance, formatDuration } from '../services/navigation';
+import { VOICE_STARTED_EVENT } from '../services/voice';
 
 const CONTROL_LABELS = {
   speed_camera: '📷 Cámara de velocidad',
@@ -29,6 +31,9 @@ export default function NavigationHud({
   activeSpeedLimit,
   route,
   tripActive = false,
+  onGetDirections,
+  calculatingDirections,
+  directionsError,
   onStartTrip,
   onStopTrip,
   nextStep,
@@ -37,6 +42,23 @@ export default function NavigationHud({
   onPrevStep,
   onNextStep,
 }) {
+  const [spokenMessage, setSpokenMessage] = useState('');
+
+  useEffect(() => {
+    let hideTimer;
+    function showSpokenMessage(event) {
+      clearTimeout(hideTimer);
+      setSpokenMessage(event.detail);
+      hideTimer = setTimeout(() => setSpokenMessage(''), 10_000);
+    }
+
+    window.addEventListener(VOICE_STARTED_EVENT, showSpokenMessage);
+    return () => {
+      window.removeEventListener(VOICE_STARTED_EVENT, showSpokenMessage);
+      clearTimeout(hideTimer);
+    };
+  }, []);
+
   const speedKmh = userPosition?.speedKmh ?? 0;
   const isSpeeding = gpsActive && activeSpeedLimit > 0 && speedKmh > activeSpeedLimit;
   const showControlCard = Boolean(radarAlert);
@@ -96,20 +118,28 @@ export default function NavigationHud({
         </div>
       )}
 
+      {spokenMessage && (
+        <div className="hud-route-bar">
+          <div className="hud-instruction">{spokenMessage}</div>
+        </div>
+      )}
+
       {/* Indicaciones de ruta */}
       {route && (
         <div className="hud-route-bar">
-          <div className="hud-instruction">
-            <Navigation size={18} />
-            <div>
-              <span>{nextStep?.instruction || 'Sigue la ruta trazada'}</span>
-              {nextStep?.distanceMeters > 0 && (
-                <small className="hud-step-dist">
-                  En {formatDistance(nextStep.distanceMeters)}
-                </small>
-              )}
+          {!tripActive && !spokenMessage && (
+            <div className="hud-instruction">
+              <Navigation size={18} />
+              <div>
+                <span>{nextStep?.instruction || 'Sigue la ruta trazada'}</span>
+                {nextStep?.distanceMeters > 0 && (
+                  <small className="hud-step-dist">
+                    En {formatDistance(nextStep.distanceMeters)}
+                  </small>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="hud-right-col">
             <div className="hud-metrics">
@@ -148,6 +178,16 @@ export default function NavigationHud({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {onGetDirections && (
+        <div className="hud-trip-cta">
+          <button type="button" className="btn-hud-start-trip" onClick={onGetDirections} disabled={calculatingDirections}>
+            <Navigation size={16} />
+            <span>{calculatingDirections ? 'Calculando…' : 'Cómo llegar'}</span>
+          </button>
+          {directionsError && <p role="alert" className="hud-route-bar">{directionsError}</p>}
         </div>
       )}
 

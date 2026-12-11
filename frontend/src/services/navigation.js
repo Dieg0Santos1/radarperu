@@ -140,17 +140,6 @@ export function computeEtaText(durationMin) {
   }
 }
 
-function getLimaTrafficFactor() {
-  const hour = new Date().getHours();
-  if ((hour >= 7 && hour <= 10) || (hour >= 17 && hour <= 21)) {
-    return 1.85; // Hora punta en Lima
-  }
-  if (hour >= 11 && hour <= 16) {
-    return 1.45; // Tráfico diurno habitual
-  }
-  return 1.15; // Noche / madrugada
-}
-
 function classifyTrafficLevel(delayMin) {
   if (delayMin >= 10) return 'heavy';
   if (delayMin >= 4) return 'moderate';
@@ -217,30 +206,22 @@ function formatOsrmRoute(osrmRoute, avoidedClosedStreet = false, travelMode = 'd
   }
 
   const distanceKm = Number((osrmRoute.distance / 1000).toFixed(2));
-  const rawMin = Math.max(1, Math.round(osrmRoute.duration / 60));
-  let durationMin = rawMin;
-  let trafficDelayMin = 0;
+  let durationMin = Math.max(1, Math.round(osrmRoute.duration / 60));
 
   if (travelMode === 'walking') {
     const walkMin = Math.max(1, Math.round((osrmRoute.distance / 1000 / 4.8) * 60));
     if (durationMin < walkMin * 0.65) {
       durationMin = walkMin;
     }
-  } else {
-    // OSRM no incluye tráfico: aplicar factor real de congestión según hora en Lima
-    const factor = getLimaTrafficFactor();
-    durationMin = Math.max(1, Math.round(rawMin * factor));
-    trafficDelayMin = Math.max(0, durationMin - rawMin);
-    if (travelMode === 'bus') {
-      durationMin = Math.max(durationMin + 4, Math.round(durationMin * 1.32));
-    }
+  } else if (travelMode === 'bus') {
+    durationMin = Math.max(durationMin + 4, Math.round(durationMin * 1.32));
   }
 
   return {
     distanceKm,
     durationMin,
-    trafficDelayMin,
-    trafficLevel: classifyTrafficLevel(trafficDelayMin),
+    trafficDelayMin: 0,
+    trafficLevel: 'light',
     liveTraffic: false,
     etaText: computeEtaText(durationMin),
     viaLabel: computeViaLabel(steps),
@@ -373,7 +354,7 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
 
     if (baseList.length && baseList[0].hitsCount === 0) {
       const combined = preferredLearnedRoute
-        ? [preferredLearnedRoute, ...baseList].slice(0, 3)
+        ? [...baseList.slice(0, 2), preferredLearnedRoute]
         : baseList.slice(0, 3);
       return {
         ...combined[0],
@@ -382,7 +363,7 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
     }
   }
 
-  // 2. Respaldo OSRM + factor de tráfico real de Lima (también para rodear rejas locales)
+  // 2. Respaldo OSRM sin tráfico en vivo (también para rodear rejas locales)
   let routes;
   try {
     routes = await queryOsrmWaypoints([origin, destination], true, osrmProfile);
@@ -850,17 +831,6 @@ export function findUpcomingTrafficOnPath(
   return best;
 }
 
-const HIGHWAY_PRIORITY = {
-  motorway: 6,
-  trunk: 5,
-  primary: 4,
-  secondary: 3,
-  tertiary: 2,
-  unclassified: 1,
-  residential: 1,
-  living_street: 0,
-};
-
 function parseMaxspeedTag(raw) {
   if (!raw) return null;
   const match = String(raw).match(/\d+/);
@@ -886,6 +856,7 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
 
   const name = normalizeRoadText(roadName);
   if (name) {
+    if (/^(av\.?\s|avenida\b|prolongacion\b)/.test(name)) return 50;
     if (
       /\b(panamericana|pe-1n|pe-1s|pe-1|interoceanica|carretera)\b/.test(name)
     ) {
@@ -926,25 +897,23 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
  * de la vía más relevante alrededor de las coordenadas actuales.
  */
 export async function fetchRoadSpeedLimit(lat, lng, signal) {
-  const query = `[out:json][timeout:6];way(around:45,${lat},${lng})["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"];out tags;`;
+  const query = `[out:json][timeout:6];way(around:45,${lat},${lng})["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"];out geom;`;
   const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`;
 
   try {
     const res = await fetch(url, { signal });
     if (res.ok) {
       const data = await res.json();
-      const ways = (data.elements || []).filter((el) => el.tags?.highway);
-      if (ways.length) {
-        // Priorizar vías principales (motorway/trunk/primary) y aquellas con maxspeed explícito
-        ways.sort((a, b) => {
-          const hwA = a.tags.highway.replace(/_link$/, '');
-          const hwB = b.tags.highway.replace(/_link$/, '');
-          const prioDiff = (HIGHWAY_PRIORITY[hwB] ?? 0) - (HIGHWAY_PRIORITY[hwA] ?? 0);
-          if (prioDiff !== 0) return prioDiff;
-          return (b.tags.maxspeed ? 1 : 0) - (a.tags.maxspeed ? 1 : 0);
-        });
-
-        const best = ways[0].tags;
+      const ways = (data.elements || [])
+        .filter((way) => way.tags?.highway && way.geometry?.length >= 2)
+        .map((way) => {
+          const geometry = way.geometry.map((point) => [point.lat, point.lon]);
+          return { ...way, geometry, distance: distanceToPolylineMeters({ lat, lng }, geometry) };
+        })
+        .sort((a, b) => a.distance - b.distance);
+      if (ways[0]?.distance <= 45) {
+        const { tags: best, id, geometry } = ways[0];
+        const maxspeed = parseMaxspeedTag(best.maxspeed);
         return {
           speedLimit: inferSpeedLimitFromRoad({
             roadName: best.name || best.ref,
@@ -952,13 +921,16 @@ export async function fetchRoadSpeedLimit(lat, lng, signal) {
             maxspeed: best.maxspeed,
           }),
           roadName: best.name || best.ref || '',
-          source: best.maxspeed ? 'osm_maxspeed' : 'osm_highway',
+          source: maxspeed ? 'osm_maxspeed' : 'osm_highway',
+          wayId: id,
+          geometry,
         };
       }
     }
   } catch {
     // Continuar con respaldo Nominatim si Overpass falla o limita
   }
+  if (signal?.aborted) return null;
 
   // Respaldo con Nominatim reverse para identificar el nombre de la vía (ej. Av. Universitaria -> 50)
   const revUrl = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=jsonv2&zoom=17`;

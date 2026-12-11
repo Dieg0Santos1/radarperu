@@ -244,6 +244,15 @@ export async function rejectVoiceReport(id, adminPin) {
   });
 }
 
+export async function deleteVoiceReport(id, adminPin) {
+  return request(`/admin/voice-reports/${id}/delete`, {
+    method: 'POST',
+    headers: {
+      'X-Admin-Pin': String(adminPin || '').trim(),
+    },
+  });
+}
+
 export async function submitTripRating(payload) {
   return request('/trip-ratings', {
     method: 'POST',

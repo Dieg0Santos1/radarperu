@@ -661,15 +661,25 @@ body,
 
 /* Marcadores personalizados */
 .radar-pin {
-  width: 34px;
-  height: 34px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
-  border: 2px solid #ffffff;
+  border: 1.5px solid #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
-  font-size: 16px;
+  font-size: 12px;
+}
+
+.radar-cluster {
+  display: grid;
+  place-items: center;
+  border: 1.5px solid #ffffff;
+  border-radius: 50%;
+  background: #155e75;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .traffic-pin {
@@ -994,6 +1004,12 @@ body,
 .rotate-controls {
   display: flex;
   gap: 6px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .rotate-controls .map-rotate-button {
+    display: none;
+  }
 }
 
 .fab-sm {
@@ -1933,7 +1949,8 @@ body,
 
 /* Página dedicada /admin */
 .admin-page-shell {
-  min-height: 100vh;
+  height: 100%;
+  overflow-y: auto;
   background: #0b1120;
   color: var(--text-main);
   display: flex;
@@ -1941,6 +1958,7 @@ body,
 }
 
 .admin-page-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
