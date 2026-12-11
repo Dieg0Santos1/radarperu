@@ -449,7 +449,7 @@ final class AdminController
     {
         $lat = $_POST['latitude'] ?? null;
         $lng = $_POST['longitude'] ?? null;
-        if (!is_numeric($lat) || !is_numeric($lng)) {
+        if (!is_numeric($lat) || !is_numeric($lng) || abs((float) $lat) > 90 || abs((float) $lng) > 180) {
             Http::error('Coordenadas GPS requeridas.', 422);
         }
 
@@ -523,9 +523,20 @@ final class AdminController
             ':audio_url' => $audioUrl,
         ]);
 
+        $id = (int) $this->db->lastInsertId();
+        $accuracy = $_POST['gps_accuracy'] ?? null;
+        if (is_numeric($accuracy) && (float) $accuracy > 0 && (float) $accuracy <= 40) {
+            try {
+                $gps = $this->db->prepare('INSERT INTO voice_report_gps (report_id, accuracy_meters) VALUES (?, ?)');
+                $gps->execute([$id, (float) $accuracy]);
+            } catch (\PDOException $error) {
+                // El reporte queda disponible para revisión manual si no se pudo registrar el GPS.
+            }
+        }
+
         Http::json([
             'ok' => true,
-            'id' => (int) $this->db->lastInsertId(),
+            'id' => $id,
             'audio_url' => $audioUrl,
             'message' => 'Reporte de voz enviado al Panel Admin para revisión.',
         ], 201);
@@ -539,11 +550,15 @@ final class AdminController
         $this->assertAdminPin();
         $body = Http::readJsonBody();
 
-        $sel = $this->db->prepare('SELECT * FROM voice_reports WHERE id = :id LIMIT 1');
+        $this->db->beginTransaction();
+        $sel = $this->db->prepare('SELECT * FROM voice_reports WHERE id = :id FOR UPDATE');
         $sel->execute([':id' => $id]);
         $vr = $sel->fetch();
         if (!$vr) {
             Http::error('Reporte de voz no encontrado.', 404);
+        }
+        if ($vr['status'] !== 'pending') {
+            Http::error('Este reporte ya fue revisado.', 409);
         }
 
         $target = (string) ($body['target'] ?? 'radar'); // 'radar' | 'traffic'
@@ -598,6 +613,7 @@ final class AdminController
 
         $upd = $this->db->prepare('UPDATE voice_reports SET status = "approved" WHERE id = :id');
         $upd->execute([':id' => $id]);
+        $this->db->commit();
 
         Http::json([
             'ok' => true,
@@ -608,8 +624,11 @@ final class AdminController
     public function rejectVoiceReport(int $id): void
     {
         $this->assertAdminPin();
-        $upd = $this->db->prepare('UPDATE voice_reports SET status = "rejected" WHERE id = :id');
+        $upd = $this->db->prepare('UPDATE voice_reports SET status = "rejected" WHERE id = :id AND status = "pending"');
         $upd->execute([':id' => $id]);
+        if ($upd->rowCount() === 0) {
+            Http::error('Este reporte ya fue revisado.', 409);
+        }
         Http::json(['ok' => true, 'message' => 'Reporte de voz rechazado.']);
     }
 

@@ -68,6 +68,22 @@ $adminController = new AdminController($db);
 // Enrutamiento REST
 if ($uriPath === '/api/radars' && $method === 'GET') {
     $radarController->index();
+} elseif ($uriPath === '/api/road-speed-limit' && $method === 'GET') {
+    $wayId = filter_var($_GET['way_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    if ($wayId === false) {
+        Http::error('Identificador de vía inválido.', 422);
+    }
+    try {
+        $query = $db->prepare('SELECT speed_limit_kmh FROM road_speed_limits WHERE osm_way_id = ?');
+        $query->execute([$wayId]);
+        $limit = $query->fetchColumn();
+    } catch (PDOException $error) {
+        if ($error->getCode() !== '42S02') {
+            Http::error('No se pudo consultar el límite reportado.', 500);
+        }
+        $limit = false;
+    }
+    Http::json(['ok' => true, 'speed_limit_kmh' => $limit === false ? null : (int) $limit]);
 } elseif ($uriPath === '/api/radars' && $method === 'POST') {
     $radarController->store();
 } elseif (preg_match('#^/api/radars/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {

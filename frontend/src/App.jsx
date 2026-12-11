@@ -40,6 +40,7 @@ import {
   createRadar,
   createTrafficIncident,
   fetchLearnedRoads,
+  fetchPublishedSpeedLimit,
   fetchRadars,
   fetchSyncProfile,
   fetchTrafficIncidents,
@@ -572,6 +573,19 @@ export default function App() {
     }
 
     const capturedCoords = userPosition || origin || LIMA_CENTER;
+    const reportLocation = new Promise((resolve) => {
+      if (!navigator.geolocation) {
+        resolve(null);
+        return;
+      }
+      navigator.geolocation.getCurrentPosition((position) => resolve({
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+        heading: position.coords.heading,
+        speedKmh: (position.coords.speed || 0) * 3.6,
+        accuracy: position.coords.accuracy,
+      }), () => resolve(null), { enableHighAccuracy: true, maximumAge: 5000, timeout: 5000 });
+    });
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -627,7 +641,8 @@ export default function App() {
         }
         const transcript = (rec.transcript || '').trim();
         const { suggestedType, suggestedSpeed } = classifyVoiceTranscript(transcript);
-        const pos = rec.coords || userPosition || origin || LIMA_CENTER;
+        const fix = await reportLocation;
+        const pos = fix || rec.coords;
 
         const formData = new FormData();
         const format = audioType.toLowerCase().split(';')[0].split('/')[1];
@@ -635,6 +650,7 @@ export default function App() {
         formData.append('audio', audioBlob, `reporte.${ext}`);
         formData.append('latitude', String(pos.lat));
         formData.append('longitude', String(pos.lng));
+        if (fix && Number.isFinite(fix.accuracy)) formData.append('gps_accuracy', String(fix.accuracy));
         formData.append('speed_kmh', String(pos.speedKmh ?? 0));
         if (typeof pos.heading === 'number' && !Number.isNaN(pos.heading)) {
           formData.append('heading', String(Math.round(pos.heading)));
@@ -811,6 +827,15 @@ export default function App() {
       .then((info) => {
         if (!controller.signal.aborted) {
           setRoadSpeedInfo(info ? { ...info, lookupPosition: targetPos } : null);
+          if (info?.wayId) {
+            fetchPublishedSpeedLimit(info.wayId, controller.signal)
+              .then((publishedLimit) => {
+                if (!controller.signal.aborted) {
+                  setRoadSpeedInfo({ ...info, publishedLimit, lookupPosition: targetPos });
+                }
+              })
+              .catch(() => {});
+          }
         }
       })
       .catch(() => {
@@ -837,7 +862,7 @@ export default function App() {
         if (localSchool || reportedSchool) return 30;
 
         const correction = corrections.find((item) => !item.school);
-        return correction?.speedLimit ?? roadSpeedInfo.speedLimit;
+        return correction?.speedLimit ?? roadSpeedInfo.publishedLimit ?? roadSpeedInfo.speedLimit;
       }
       const lookup = roadSpeedInfo.lookupPosition;
       if (!roadSpeedInfo.geometry && haversineMeters(position.lat, position.lng, lookup.lat, lookup.lng) <= 45) {

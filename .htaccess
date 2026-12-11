@@ -1,0 +1,33 @@
+DirectoryIndex index.html
+
+<IfModule mod_authz_core.c>
+    <FilesMatch "^\.env(?:\.|$)">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+
+<IfModule mod_mime.c>
+    AddType audio/webm .webm
+    AddType audio/mp4 .m4a
+    AddType audio/ogg .ogg
+    AddType audio/wav .wav
+</IfModule>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    RewriteRule ^api(/.*)?$ backend/public/index.php [QSA,L]
+
+    # Los archivos subidos pueden estar en la raíz pública o en backend/public.
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule ^uploads/ - [L]
+    RewriteCond %{DOCUMENT_ROOT}/backend/public/uploads/$1 -f
+    RewriteRule ^uploads/(.+)$ backend/public/uploads/$1 [L]
+    RewriteRule ^uploads/ - [R=404,L]
+
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    RewriteRule ^ index.html [L]
+</IfModule>

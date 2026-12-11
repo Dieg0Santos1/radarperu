@@ -22,7 +22,6 @@ Thumbs.db
 /cgi-bin/
 error_log
 /index.html
-/.htaccess
 /manifest.webmanifest
 /php.ini
 /.user.ini

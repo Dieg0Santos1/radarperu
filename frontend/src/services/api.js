@@ -68,6 +68,11 @@ async function request(path, options = {}) {
   return data;
 }
 
+export async function fetchPublishedSpeedLimit(wayId, signal) {
+  const result = await request(`/road-speed-limit?way_id=${encodeURIComponent(wayId)}`, { signal });
+  return result.speed_limit_kmh ?? null;
+}
+
 export async function fetchRadars(filters = {}) {
   const params = new URLSearchParams();
   if (filters.type && filters.type !== 'all') params.set('type', filters.type);
