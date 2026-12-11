@@ -72,6 +72,7 @@ import {
   haversineMeters,
   inferSpeedLimitFromRoad,
   sliceRemainingPolyline,
+  summarizeRouteAlerts,
 } from './services/navigation';
 import { describeSearchHint, searchPlacesPeru } from './services/geocoder';
 import {
@@ -107,6 +108,22 @@ import {
 
 const LIMA_CENTER = { lat: -12.046374, lng: -77.042793, label: 'Centro de Lima' };
 const SPEED_CORRECTIONS_KEY = 'radarperu.speedCorrections';
+
+function formatRouteTolls({ tolls, tollTotal, unpricedTolls }) {
+  if (!tolls.length) return 'Sin peajes';
+  const count = `${tolls.length} ${tolls.length === 1 ? 'peaje' : 'peajes'}`;
+  return `${count} · S/ ${tollTotal.toFixed(2)}${unpricedTolls ? '+' : ''}`;
+}
+
+function formatRouteCameras(cameras, includeRadar = false) {
+  const noun = cameras.length === 1 ? 'cámara' : 'cámaras';
+  const label = includeRadar ? `${noun} radar` : noun;
+  return cameras.length ? `${cameras.length} ${label}` : `Sin ${label}`;
+}
+
+function formatTollNames(tolls) {
+  return tolls.map(({ title, price }) => price === null ? title : `${title} (S/ ${price.toFixed(2)})`).join(' · ');
+}
 
 function loadSpeedCorrections() {
   try {
@@ -180,6 +197,14 @@ export default function App() {
   const [routeAlternatives, setRouteAlternatives] = useState([]);
   const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
   const [travelMode, setTravelMode] = useState('driving'); // 'driving' | 'bus' | 'walking'
+  const routeAlerts = useMemo(
+    () => summarizeRouteAlerts(route?.polyline, radars, route?.travelMode || travelMode),
+    [route, radars, travelMode]
+  );
+  const alternativeAlerts = useMemo(
+    () => routeAlternatives.map((alt) => summarizeRouteAlerts(alt.polyline, radars, alt.travelMode || travelMode)),
+    [routeAlternatives, radars, travelMode]
+  );
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [tripActive, setTripActive] = useState(false);
   const [tripRatingModal, setTripRatingModal] = useState(null);
@@ -2381,6 +2406,24 @@ export default function App() {
                   {route.liveTraffic === false && route.travelMode !== 'walking' && (
                     <p>Tiempo estimado sin tráfico en vivo</p>
                   )}
+                  <div className="route-summary-badges">
+                    {route.travelMode !== 'walking' && (
+                      <span className={`route-info-chip ${routeAlerts.tolls.length ? 'has-toll' : ''}`}>
+                        💰 {formatRouteTolls(routeAlerts)}
+                      </span>
+                    )}
+                    <span
+                      className={`route-info-chip ${routeAlerts.cameras.length ? 'has-camera' : ''}`}
+                      title={routeAlerts.cameras.map(({ title, speedLimit }) =>
+                        speedLimit ? `${title} (${speedLimit} km/h)` : title
+                      ).join(' · ')}
+                    >
+                      📷 {formatRouteCameras(routeAlerts.cameras, true)}
+                    </span>
+                  </div>
+                  {route.travelMode !== 'walking' && routeAlerts.tolls.length > 0 && (
+                    <p className="route-toll-names">{formatTollNames(routeAlerts.tolls)}</p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -2427,6 +2470,10 @@ export default function App() {
                                 ? 'Ruta recomendada'
                                 : `Opción ${idx + 1}`}
                           {alt.etaText ? ` • Llegas ${alt.etaText}` : ''}
+                        </span>
+                        <span className="route-alt-alerts">
+                          {alt.travelMode !== 'walking' && <>💰 {formatRouteTolls(alternativeAlerts[idx])} · </>}
+                          📷 {formatRouteCameras(alternativeAlerts[idx].cameras)}
                         </span>
                       </div>
                       <div className={`route-alt-card-right traffic-${alt.trafficLevel || 'light'}`}>

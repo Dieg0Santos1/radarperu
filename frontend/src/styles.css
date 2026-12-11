@@ -639,6 +639,52 @@ body,
   color: var(--text-main);
 }
 
+.route-summary-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.route-info-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+  background: #94a3b824;
+  color: #cbd5e1;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.route-info-chip.has-toll {
+  background: #0d94882e;
+  border-color: #2dd4bf73;
+  color: #5eead4;
+}
+
+.route-info-chip.has-camera {
+  background: #ef444429;
+  border-color: #f8717173;
+  color: #fca5a5;
+}
+
+.route-alt-card-left .route-alt-alerts {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.71rem;
+  color: #94a3b8;
+}
+
+.route-summary-card .route-toll-names {
+  margin: 5px 0 0;
+  font-size: 0.7rem;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
 .btn-clear-route {
   background: transparent;
   border: 1px solid var(--border);

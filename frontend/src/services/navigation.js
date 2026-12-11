@@ -615,6 +615,63 @@ export function distanceToPolylineMeters(position, polyline) {
   return Math.sqrt(minSq);
 }
 
+const ROUTE_CAMERA_TYPES = new Set(['speed_camera', 'red_light_camera', 'mobile_radar']);
+
+function readTollPrice(description, travelMode) {
+  const rateLine = String(description || '').split('\n').find((line) => /^\s*Tarifas:/i.test(line));
+  if (!rateLine) return null;
+
+  const busPrice = travelMode === 'bus' && rateLine.match(/Pesado\s*2\s*ejes[^|]*S\/\s*(\d+(?:\.\d+)?)/i);
+  const price = busPrice || rateLine.match(/Livianos[^|]*S\/\s*(\d+(?:\.\d+)?)/i) ||
+    rateLine.match(/S\/\s*(\d+(?:\.\d+)?)/i);
+  return price ? Number(price[1]) : null;
+}
+
+export function summarizeRouteAlerts(polyline, radars, travelMode = 'driving') {
+  const tolls = [];
+  const cameras = [];
+  let tollTotal = 0;
+  let unpricedTolls = 0;
+
+  if (polyline?.length >= 2 && radars?.length) {
+    let south = Infinity;
+    let north = -Infinity;
+    let west = Infinity;
+    let east = -Infinity;
+    for (const [lat, lng] of polyline) {
+      south = Math.min(south, lat);
+      north = Math.max(north, lat);
+      west = Math.min(west, lng);
+      east = Math.max(east, lng);
+    }
+
+    for (const radar of radars) {
+      const isToll = radar.type === 'toll_booth' && travelMode !== 'walking';
+      if (!isToll && !ROUTE_CAMERA_TYPES.has(radar.type)) continue;
+
+      const lat = Number(radar.latitude);
+      const lng = Number(radar.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) ||
+          lat < south - 0.002 || lat > north + 0.002 || lng < west - 0.002 || lng > east + 0.002) continue;
+      if (distanceToPolylineMeters({ lat, lng }, polyline) > 18) continue;
+
+      if (!isToll) {
+        cameras.push({ title: radar.title || 'Cámara radar', speedLimit: radar.speed_limit_kmh || null });
+        continue;
+      }
+
+      if (tolls.some((point) => haversineMeters(point.lat, point.lng, lat, lng) < 400)) continue;
+      const price = readTollPrice(radar.description, travelMode);
+      if (price === 0) continue;
+      tolls.push({ title: radar.title || 'Peaje', lat, lng, price });
+      if (price === null) unpricedTolls += 1;
+      else tollTotal += price;
+    }
+  }
+
+  return { tolls, cameras, tollTotal, unpricedTolls };
+}
+
 /**
  * Recorta la polilínea azul para borrar el tramo que ya quedó atrás del vehículo,
  * comenzando exactamente desde la posición actual del auto.
