@@ -13,3 +13,16 @@ frontend/.env
 .DS_Store
 Thumbs.db
 *.log
+
+# Respaldo de hosting (no subir a GitHub)
+/api_core/
+/assets/
+/uploads/
+/.well-known/
+/cgi-bin/
+error_log
+/index.html
+/.htaccess
+/manifest.webmanifest
+/php.ini
+/.user.ini

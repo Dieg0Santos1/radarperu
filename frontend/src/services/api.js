@@ -155,25 +155,10 @@ export async function createTrafficIncident(payload) {
   });
 }
 
-export async function clearTrafficIncident(id) {
-  return request(`/traffic/incidents/${id}/clear`, { method: 'POST' });
-}
-
-export async function confirmTrafficIncident(id) {
-  return request(`/traffic/incidents/${id}/confirm`, { method: 'POST' });
-}
-
 export async function saveRoute(routeData) {
   return request('/routes', {
     method: 'POST',
     body: JSON.stringify(routeData),
-  });
-}
-
-export async function saveLearnedRoute(payload) {
-  return request('/routes/learn', {
-    method: 'POST',
-    body: JSON.stringify(payload),
   });
 }
 
@@ -184,69 +169,7 @@ export async function fetchSyncProfile(email) {
 
 export async function saveSyncProfile(payload) {
   return request('/sync/profile', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function sendDeviceTelemetry(payload) {
-  return request('/admin/telemetry', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function fetchAdminOverview(adminPin) {
-  return request('/admin/overview', {
-    headers: {
-      'X-Admin-Pin': String(adminPin || '').trim(),
-    },
-  });
-}
-
-export async function fetchLearnedRoads() {
-  try {
-    const res = await request('/tracks/learned');
-    return res.cells || [];
-  } catch {
-    return [];
-  }
-}
-
-export async function submitVoiceReport(formData) {
-  const response = await fetch(`${API_BASE}/voice-reports`, {
-    method: 'POST',
-    body: formData,
-  });
-  const data = await response.json();
-  if (!response.ok || data.ok === false) {
-    throw new Error(data.error || `Error HTTP ${response.status}`);
-  }
-  return data;
-}
-
-export async function approveVoiceReport(id, adminPin, payload) {
-  return request(`/admin/voice-reports/${id}/approve`, {
-    method: 'POST',
-    headers: {
-      'X-Admin-Pin': String(adminPin || '').trim(),
-    },
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function rejectVoiceReport(id, adminPin) {
-  return request(`/admin/voice-reports/${id}/reject`, {
-    method: 'POST',
-    headers: {
-      'X-Admin-Pin': String(adminPin || '').trim(),
-    },
-  });
-}
-
-export async function submitTripRating(payload) {
-  return request('/trip-ratings', {
-    method: 'POST',
+    method: 'PUT',
     body: JSON.stringify(payload),
   });
 }

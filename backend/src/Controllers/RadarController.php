@@ -19,6 +19,7 @@ final class RadarController
         'police_control',
         'school_zone',
         'hazard',
+        'toll_booth',
     ];
 
     public function __construct(private PDO $db)

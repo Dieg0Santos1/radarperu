@@ -4,31 +4,6 @@
  */
 
 const PERMS_PROMPTED_KEY = 'radar_peru_perms_prompted_v1';
-const DEVICE_ID_KEY = 'radar_peru_device_id_v1';
-
-export function getOrCreateDeviceId() {
-  try {
-    let id = localStorage.getItem(DEVICE_ID_KEY);
-    if (!id) {
-      id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-      localStorage.setItem(DEVICE_ID_KEY, id);
-    }
-    return id;
-  } catch {
-    return `dev-${Date.now().toString(36)}`;
-  }
-}
-
-export function detectDeviceType() {
-  const ua = (navigator.userAgent || '').toLowerCase();
-  if (/ipad|tablet|playbook|silk/.test(ua) || (/android/.test(ua) && !/mobile/.test(ua))) {
-    return 'tablet';
-  }
-  if (/mobi|iphone|ipod|android/.test(ua)) {
-    return 'mobile';
-  }
-  return 'desktop';
-}
 
 export function hasPromptedPermissions() {
   try {

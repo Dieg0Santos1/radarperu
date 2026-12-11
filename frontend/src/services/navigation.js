@@ -13,508 +13,67 @@ export function haversineMeters(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function isMainRoadName(name) {
-  const n = normalizeRoadText(name);
-  if (!n) return false;
-  return /\b(av\.?|avenida|panamericana|pe-1|via expresa|evitamiento|linea amarilla|autopista|carretera|prolongacion|malecon|ovalo|alameda|circuito)\b/.test(
-    n
-  );
-}
+export async function searchPlacesPeru(query) {
+  if (!query || query.trim().length < 3) return [];
 
-function isSideStreetName(name) {
-  const n = normalizeRoadText(name);
-  if (!n) return false;
-  return /\b(calle|ca\.|jr\.?|jiron|pasaje|psje|mz\.?)\b/.test(n);
-}
-
-function findBlockedHits(polyline, closedList, origin, destination) {
-  const hits = [];
-  for (const inc of closedList) {
-    const lat = Number(inc.latitude);
-    const lng = Number(inc.longitude);
-    if (
-      haversineMeters(origin.lat, origin.lng, lat, lng) <= 15 ||
-      haversineMeters(destination.lat, destination.lng, lat, lng) <= 15
-    ) {
-      continue;
-    }
-    if (distanceToPolylineMeters({ lat, lng }, polyline) <= 65) {
-      hits.push(inc);
-    }
-  }
-  return hits;
-}
-
-function buildLearnedCellMap(learnedCells = []) {
-  const map = new Map();
-  for (const c of learnedCells || []) {
-    if (c?.cell_lat == null || c?.cell_lng == null) continue;
-    const key = `${Number(c.cell_lat).toFixed(3)},${Number(c.cell_lng).toFixed(3)}`;
-    map.set(key, {
-      hits: Number(c.hits || 0),
-      avgSpeed: Number(c.avg_speed_kmh || 0),
-    });
-  }
-  return map;
-}
-
-function scoreOsrmRoute(osrmRoute, closedList, origin, destination, learnedMap = null) {
-  const polyline = osrmRoute.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-  const hits = findBlockedHits(polyline, closedList, origin, destination);
-  const steps = (osrmRoute.legs || []).flatMap((leg) => leg.steps || []);
-
-  let sideStreetPenalty = 0;
-  let sideStreetMeters = 0;
-  for (let i = 0; i < steps.length; i += 1) {
-    // Permitir calles locales solo al salir (primeros 2 tramos) y al llegar (últimos 2 tramos)
-    if (i <= 1 || i >= steps.length - 2) continue;
-    const step = steps[i];
-    const dist = step.distance || 0;
-    if (isSideStreetName(step.name) || (!isMainRoadName(step.name) && dist > 60)) {
-      sideStreetMeters += dist;
-      sideStreetPenalty += dist * 1.1 + 180;
-    }
-  }
-
-  // Preferencia leve por vías ya comprobadas como abiertas/fluidas por conductores de Radar Perú
-  let learnedBonus = 0;
-  if (learnedMap && learnedMap.size > 0 && polyline.length > 0) {
-    const visitedCells = new Set();
-    const stepSample = Math.max(1, Math.floor(polyline.length / 40));
-    for (let i = 0; i < polyline.length; i += stepSample) {
-      const [pLat, pLng] = polyline[i];
-      const cellKey = `${pLat.toFixed(3)},${pLng.toFixed(3)}`;
-      if (visitedCells.has(cellKey)) continue;
-      visitedCells.add(cellKey);
-      const info = learnedMap.get(cellKey);
-      if (info && info.avgSpeed >= 18) {
-        learnedBonus += Math.min(20, 6 + info.hits);
-      }
-    }
-    learnedBonus = Math.min(180, learnedBonus);
-  }
-
-  // Menor puntaje = mejor ruta (duración + penalización por rejas/calles secundarias - vías aprendidas)
-  const score =
-    (osrmRoute.duration || 0) +
-    hits.length * 50000 +
-    sideStreetPenalty -
-    learnedBonus;
-
-  return { osrmRoute, polyline, hits, sideStreetMeters, score };
-}
-
-function computeViaLabel(steps) {
-  const byRoad = new Map();
-  for (const s of steps || []) {
-    const name = String(s.roadName || '').trim();
-    if (!name || name.length < 3) continue;
-    byRoad.set(name, (byRoad.get(name) || 0) + (s.distanceMeters || 0));
-  }
-  const top = Array.from(byRoad.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 2)
-    .map(([name]) => name);
-  if (!top.length) return 'Ruta recomendada';
-  return `por ${top.join(' y ')}`;
-}
-
-export function computeEtaText(durationMin) {
-  try {
-    const arrival = new Date(Date.now() + Math.max(1, durationMin) * 60000);
-    return arrival.toLocaleTimeString('es-PE', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  } catch {
-    return '';
-  }
-}
-
-function getLimaTrafficFactor() {
-  const hour = new Date().getHours();
-  if ((hour >= 7 && hour <= 10) || (hour >= 17 && hour <= 21)) {
-    return 1.85; // Hora punta en Lima
-  }
-  if (hour >= 11 && hour <= 16) {
-    return 1.45; // Tráfico diurno habitual
-  }
-  return 1.15; // Noche / madrugada
-}
-
-function classifyTrafficLevel(delayMin) {
-  if (delayMin >= 10) return 'heavy';
-  if (delayMin >= 4) return 'moderate';
-  return 'light';
-}
-
-async function fetchTomTomLiveRoutes(origin, destination, travelMode) {
-  const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
   const params = new URLSearchParams({
-    originLat: String(origin.lat),
-    originLng: String(origin.lng),
-    destLat: String(destination.lat),
-    destLng: String(destination.lng),
-    mode: travelMode,
+    q: query.trim(),
+    format: 'json',
+    addressdetails: '1',
+    limit: '6',
+    countrycodes: 'pe',
   });
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
-  try {
-    const res = await fetch(`${apiBase}/routes/calculate?${params.toString()}`, {
-      signal: controller.signal,
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    return json?.ok && Array.isArray(json.routes) ? json.routes : [];
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
+
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+    headers: {
+      Accept: 'application/json',
+    },
+  });
+
+  if (!res.ok) {
+    throw new Error('No se pudo consultar Nominatim OpenStreetMap.');
   }
+
+  const results = await res.json();
+  return results.map((item) => ({
+    id: item.place_id,
+    label: item.display_name,
+    lat: parseFloat(item.lat),
+    lng: parseFloat(item.lon),
+  }));
 }
 
-function formatOsrmRoute(osrmRoute, avoidedClosedStreet = false, travelMode = 'driving') {
-  const polyline = osrmRoute.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-  const legs = osrmRoute.legs || [];
-  const steps = [];
+export async function fetchDrivingRoute(origin, destination) {
+  const coords = `${origin.lng},${origin.lat};${destination.lng},${destination.lat}`;
+  const url = `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true`;
 
-  for (let legIdx = 0; legIdx < legs.length; legIdx += 1) {
-    const legSteps = legs[legIdx].steps || [];
-    for (const step of legSteps) {
-      const mType = step.maneuver?.type || 'continue';
-      // Omitir "Has llegado" de tramos intermedios (waypoints)
-      if (mType === 'arrive' && legIdx < legs.length - 1) {
-        continue;
-      }
-      // Convertir "Inicia el recorrido" de tramos intermedios en "Continúa recto"
-      const effectiveManeuver =
-        mType === 'depart' && legIdx > 0
-          ? { ...step.maneuver, type: 'continue', modifier: '' }
-          : step.maneuver;
-      if (mType === 'depart' && legIdx > 0 && (step.distance || 0) < 5) {
-        continue;
-      }
-
-      steps.push({
-        instruction: formatManeuver(effectiveManeuver, step.name),
-        roadName: step.name || '',
-        maneuverType: effectiveManeuver?.type || 'continue',
-        modifier: effectiveManeuver?.modifier || '',
-        distanceMeters: Math.round(step.distance),
-        durationSeconds: Math.round(step.duration),
-        location: [step.maneuver.location[1], step.maneuver.location[0]],
-      });
-    }
-  }
-
-  const distanceKm = Number((osrmRoute.distance / 1000).toFixed(2));
-  const rawMin = Math.max(1, Math.round(osrmRoute.duration / 60));
-  let durationMin = rawMin;
-  let trafficDelayMin = 0;
-
-  if (travelMode === 'walking') {
-    const walkMin = Math.max(1, Math.round((osrmRoute.distance / 1000 / 4.8) * 60));
-    if (durationMin < walkMin * 0.65) {
-      durationMin = walkMin;
-    }
-  } else {
-    // OSRM no incluye tráfico: aplicar factor real de congestión según hora en Lima
-    const factor = getLimaTrafficFactor();
-    durationMin = Math.max(1, Math.round(rawMin * factor));
-    trafficDelayMin = Math.max(0, durationMin - rawMin);
-    if (travelMode === 'bus') {
-      durationMin = Math.max(durationMin + 4, Math.round(durationMin * 1.32));
-    }
-  }
-
-  return {
-    distanceKm,
-    durationMin,
-    trafficDelayMin,
-    trafficLevel: classifyTrafficLevel(trafficDelayMin),
-    liveTraffic: false,
-    etaText: computeEtaText(durationMin),
-    viaLabel: computeViaLabel(steps),
-    travelMode,
-    polyline,
-    steps,
-    avoidedClosedStreet,
-  };
-}
-
-async function queryOsrmWaypoints(waypoints, alternatives = false, profile = 'driving') {
-  const coords = waypoints.map((pt) => `${pt.lng},${pt.lat}`).join(';');
-  const altParam = alternatives ? '&alternatives=3' : '';
-  const safeProfile = profile === 'foot' ? 'foot' : 'driving';
-  const url = `https://router.project-osrm.org/route/v1/${safeProfile}/${coords}?overview=full&geometries=geojson&steps=true${altParam}`;
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error('No se pudo calcular la ruta GPS en OSRM.');
   }
+
   const data = await res.json();
   if (data.code !== 'Ok' || !data.routes?.length) {
-    throw new Error('No se encontró una ruta disponible.');
-  }
-  return data.routes;
-}
-
-async function fetchLearnedRouteTemplates(origin, destination, userEmail = '') {
-  const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
-  const params = new URLSearchParams({
-    originLat: String(origin.lat),
-    originLng: String(origin.lng),
-    destLat: String(destination.lat),
-    destLng: String(destination.lng),
-  });
-  if (userEmail) params.set('email', userEmail);
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
-  try {
-    const res = await fetch(`${apiBase}/routes/learned?${params.toString()}`, {
-      signal: controller.signal,
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    return json?.ok && Array.isArray(json.data) ? json.data : [];
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function fetchDrivingRoute(origin, destination, options = {}) {
-  const {
-    blockedIncidents = [],
-    learnedCells = [],
-    travelMode = 'driving',
-    userEmail = '',
-  } = options;
-  const closedList =
-    travelMode === 'walking'
-      ? []
-      : (blockedIncidents || []).filter(
-          (inc) =>
-            inc.category === 'road_closed' ||
-            inc.category === 'detour' ||
-            (inc.category === 'construction' &&
-              (inc.severity === 'high' || inc.severity === 'critical'))
-        );
-  const learnedMap = buildLearnedCellMap(learnedCells);
-  const osrmProfile = travelMode === 'walking' ? 'foot' : 'driving';
-
-  // 0. Consultar en paralelo: rutas aprendidas del conductor + tráfico en vivo TomTom
-  const [learnedTemplates, liveRoutes] = await Promise.all([
-    travelMode === 'walking'
-      ? Promise.resolve([])
-      : fetchLearnedRouteTemplates(origin, destination, userEmail),
-    fetchTomTomLiveRoutes(origin, destination, travelMode),
-  ]);
-
-  // Reconstruir la ruta habitual aprendida si existe (encajada en calles reales vía OSRM)
-  let preferredLearnedRoute = null;
-  if (learnedTemplates.length) {
-    const topTpl = learnedTemplates[0];
-    try {
-      const snapped = await queryOsrmWaypoints(
-        [origin, ...topTpl.waypoints, destination],
-        false,
-        osrmProfile
-      );
-      const formatted = formatOsrmRoute(snapped[0], false, travelMode);
-      const hits = findBlockedHits(formatted.polyline, closedList, origin, destination);
-      if (hits.length === 0) {
-        const trips = topTpl.times_driven || 1;
-        preferredLearnedRoute = {
-          ...formatted,
-          durationMin: topTpl.avg_duration_min || formatted.durationMin,
-          etaText: computeEtaText(topTpl.avg_duration_min || formatted.durationMin),
-          viaLabel: `⭐ ${topTpl.is_personal ? 'Tu ruta habitual' : 'Ruta preferida'} (${trips} ${
-            trips === 1 ? 'viaje' : 'viajes'
-          }) — ${formatted.viaLabel}`,
-          isLearnedRoute: true,
-          timesDriven: trips,
-        };
-      }
-    } catch {
-      // Si falla la reconstrucción, continuar normalmente
-    }
+    throw new Error('No se encontró una ruta vehicular disponible.');
   }
 
-  // 1. Priorizar TomTom Routing API con tráfico en vivo real (hasta 3 rutas)
-  if (liveRoutes.length) {
-    const enriched = liveRoutes.map((r) => {
-      const hits = findBlockedHits(r.polyline || [], closedList, origin, destination);
-      return {
-        ...r,
-        hitsCount: hits.length,
-        viaLabel: computeViaLabel(r.steps),
-        etaText: computeEtaText(r.durationMin),
-        trafficLevel: classifyTrafficLevel(r.trafficDelayMin || 0),
-        liveTraffic: true,
-        avoidedClosedStreet: false,
-      };
-    });
+  const route = data.routes[0];
+  const polyline = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+  const steps = (route.legs?.[0]?.steps || []).map((step) => ({
+    instruction: formatManeuver(step.maneuver, step.name),
+    roadName: step.name || '',
+    maneuverType: step.maneuver?.type || 'continue',
+    modifier: step.maneuver?.modifier || '',
+    distanceMeters: Math.round(step.distance),
+    durationSeconds: Math.round(step.duration),
+    location: [step.maneuver.location[1], step.maneuver.location[0]],
+  }));
 
-    // Si hay rutas sin bloqueos comunitarios, priorizarlas
-    const clearRoutes = enriched.filter((r) => r.hitsCount === 0);
-    const baseList = (clearRoutes.length ? clearRoutes : enriched)
-      .sort((a, b) => a.durationMin - b.durationMin);
-
-    if (baseList.length && baseList[0].hitsCount === 0) {
-      const combined = preferredLearnedRoute
-        ? [preferredLearnedRoute, ...baseList].slice(0, 3)
-        : baseList.slice(0, 3);
-      return {
-        ...combined[0],
-        alternatives: combined,
-      };
-    }
-  }
-
-  // 2. Respaldo OSRM + factor de tráfico real de Lima (también para rodear rejas locales)
-  let routes;
-  try {
-    routes = await queryOsrmWaypoints([origin, destination], true, osrmProfile);
-  } catch (err) {
-    if (osrmProfile === 'foot') {
-      routes = await queryOsrmWaypoints([origin, destination], true, 'driving');
-    } else {
-      throw err;
-    }
-  }
-
-  const scored = routes.map((r) => scoreOsrmRoute(r, closedList, origin, destination, learnedMap));
-  scored.sort((a, b) => a.score - b.score);
-
-  let best = scored[0];
-  let avoidedClosedStreet = false;
-
-  const allCandidates = [...scored];
-
-  // Buscar rutas en L por avenidas principales si faltan alternativas (< 3) o si corta por calles internas
-  const directDist = haversineMeters(origin.lat, origin.lng, destination.lat, destination.lng);
-  if (
-    best.hits.length === 0 &&
-    directDist > 500 &&
-    (allCandidates.length < 3 || best.sideStreetMeters > 220)
-  ) {
-    const cornerWaypoints = [
-      {
-        lat: origin.lat + (destination.lat - origin.lat) * 0.14,
-        lng: origin.lng + (destination.lng - origin.lng) * 0.86,
-      },
-      {
-        lat: origin.lat + (destination.lat - origin.lat) * 0.86,
-        lng: origin.lng + (destination.lng - origin.lng) * 0.14,
-      },
-    ];
-
-    const avenueCandidates = await Promise.all(
-      cornerWaypoints.map(async (wp) => {
-        try {
-          const aveRoutes = await queryOsrmWaypoints([origin, wp, destination], false, osrmProfile);
-          return scoreOsrmRoute(aveRoutes[0], closedList, origin, destination, learnedMap);
-        } catch {
-          return null;
-        }
-      })
-    );
-
-    const validAvenues = avenueCandidates.filter(
-      (c) =>
-        c &&
-        c.hits.length === 0 &&
-        (c.osrmRoute.duration || Infinity) <= (best.osrmRoute.duration || 1) * 1.75
-    );
-    if (validAvenues.length) {
-      allCandidates.push(...validAvenues);
-      validAvenues.sort((a, b) => a.score - b.score);
-      if (validAvenues[0].score < best.score) {
-        best = validAvenues[0];
-      }
-    }
-  }
-
-  // Si la ruta pasa por una calle/avenida cerrada, probar rodeos desde el bloqueo (corto y largo)
-  if (best.hits.length > 0) {
-    const blocker = best.hits[Math.floor(best.hits.length / 2)];
-    const bLat = Number(blocker.latitude);
-    const bLng = Number(blocker.longitude);
-    const toDestBearing = bearingDegrees(origin.lat, origin.lng, destination.lat, destination.lng);
-    const dLatPerMeter = 1 / 111320;
-    const dLngPerMeter = 1 / (111320 * Math.cos((bLat * Math.PI) / 180));
-
-    // Desvíos perpendiculares alrededor del bloqueo (300 m, 750 m y 1300 m) para saltar a avenidas paralelas
-    const candidateSpecs = [
-      { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 90) % 360, dist: 350 },
-      { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 270) % 360, dist: 350 },
-      { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 90) % 360, dist: 800 },
-      { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 270) % 360, dist: 800 },
-      { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 90) % 360, dist: 1400 },
-      { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 270) % 360, dist: 1400 },
-    ];
-
-    const detourCandidates = await Promise.all(
-      candidateSpecs.map(async ({ baseLat, baseLng, deg, dist }) => {
-        const rad = (deg * Math.PI) / 180;
-        const wp = {
-          lat: baseLat + Math.cos(rad) * dist * dLatPerMeter,
-          lng: baseLng + Math.sin(rad) * dist * dLngPerMeter,
-        };
-        try {
-          const detRoutes = await queryOsrmWaypoints([origin, wp, destination], false, osrmProfile);
-          return scoreOsrmRoute(detRoutes[0], closedList, origin, destination, learnedMap);
-        } catch {
-          return null;
-        }
-      })
-    );
-
-    const validDetours = detourCandidates.filter(Boolean);
-    if (validDetours.length) {
-      allCandidates.push(...validDetours);
-      validDetours.sort((a, b) => a.score - b.score);
-      if (validDetours[0].hits.length < best.hits.length) {
-        best = validDetours[0];
-        avoidedClosedStreet = true;
-      }
-    }
-  }
-
-  // Ordenar y deduplicar hasta 3 rutas distintas (principal + 2 alternativas)
-  allCandidates.sort((a, b) => a.score - b.score);
-  const uniqueRoutes = [];
-  const seenSignatures = new Set();
-
-  for (const cand of [best, ...allCandidates]) {
-    if (cand.hits.length > best.hits.length) continue;
-    const distBucket = Math.round((cand.osrmRoute.distance || 0) / 120);
-    const durBucket = Math.round((cand.osrmRoute.duration || 0) / 40);
-    const mid = cand.polyline[Math.floor(cand.polyline.length / 2)] || [0, 0];
-    const sig = `${distBucket}-${durBucket}-${mid[0].toFixed(3)}-${mid[1].toFixed(3)}`;
-    if (seenSignatures.has(sig)) continue;
-    seenSignatures.add(sig);
-
-    const formatted = formatOsrmRoute(
-      cand.osrmRoute,
-      cand.hits.length === 0 && avoidedClosedStreet,
-      travelMode
-    );
-    uniqueRoutes.push(formatted);
-    if (uniqueRoutes.length >= 3) break;
-  }
-
-  const finalList = preferredLearnedRoute
-    ? [preferredLearnedRoute, ...uniqueRoutes].slice(0, 3)
-    : uniqueRoutes;
-  const primary =
-    finalList[0] || formatOsrmRoute(best.osrmRoute, avoidedClosedStreet, travelMode);
   return {
-    ...primary,
-    alternatives: finalList,
+    distanceKm: Number((route.distance / 1000).toFixed(2)),
+    durationMin: Math.max(1, Math.round(route.duration / 60)),
+    polyline,
+    steps,
   };
 }
 
@@ -544,134 +103,23 @@ function formatManeuver(maneuver, roadName) {
   return `Continúa recto${street}`;
 }
 
-export function findClosestStepIndex(position, steps, currentIdx = 0, minDistSeen = Infinity) {
+export function findClosestStepIndex(position, steps) {
   if (!position || !steps?.length) return 0;
-  const idx = Math.max(0, Math.min(currentIdx, steps.length - 1));
-
-  // Paso 0 ("Inicia el recorrido") es el punto de partida: apuntar de inmediato a la primera maniobra real
-  if (idx === 0 && steps[0]?.maneuverType === 'depart' && steps.length > 1) {
-    return 1;
-  }
-
-  // Último paso ("Has llegado"): mantenerlo hasta finalizar
-  if (idx >= steps.length - 1) {
-    return idx;
-  }
-
-  const [stepLat, stepLng] = steps[idx].location;
-  const distToCurrent = haversineMeters(position.lat, position.lng, stepLat, stepLng);
-
-  // Solo avanzar al siguiente paso cuando el auto realmente llega o pasa esta maniobra
-  // (nunca saltar a pasos futuros del carril contrario en un giro en U)
-  if (distToCurrent <= 16) {
-    return idx + 1;
-  }
-
-  const hasHeading = typeof position.heading === 'number' && !Number.isNaN(position.heading);
-  if (minDistSeen <= 32) {
-    const movingAway = distToCurrent > minDistSeen + 12;
-    const isBehind =
-      hasHeading &&
-      angleDifferenceDeg(
-        position.heading,
-        bearingDegrees(position.lat, position.lng, stepLat, stepLng)
-      ) > 105;
-
-    if (movingAway || isBehind) {
-      return idx + 1;
-    }
-  }
-
-  return idx;
-}
-
-/**
- * Calcula la distancia mínima (en metros) desde la posición GPS actual
- * hasta cualquiera de los segmentos de la polilínea de la ruta.
- */
-export function distanceToPolylineMeters(position, polyline) {
-  if (!position || !polyline || polyline.length < 2) return Infinity;
-
-  const lat0 = position.lat;
-  const lng0 = position.lng;
-  const metersPerLat = 111320;
-  const metersPerLng = 111320 * Math.cos((lat0 * Math.PI) / 180);
-
-  let minSq = Infinity;
-  for (let i = 0; i < polyline.length - 1; i += 1) {
-    const [aLat, aLng] = polyline[i];
-    const [bLat, bLng] = polyline[i + 1];
-
-    const ax = (aLng - lng0) * metersPerLng;
-    const ay = (aLat - lat0) * metersPerLat;
-    const bx = (bLng - lng0) * metersPerLng;
-    const by = (bLat - lat0) * metersPerLat;
-
-    const dx = bx - ax;
-    const dy = by - ay;
-    const lenSq = dx * dx + dy * dy;
-
-    let t = 0;
-    if (lenSq > 0) {
-      t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
-    }
-    const px = ax + t * dx;
-    const py = ay + t * dy;
-    const distSq = px * px + py * py;
-    if (distSq < minSq) {
-      minSq = distSq;
-    }
-  }
-
-  return Math.sqrt(minSq);
-}
-
-/**
- * Recorta la polilínea azul para borrar el tramo que ya quedó atrás del vehículo,
- * comenzando exactamente desde la posición actual del auto.
- */
-export function computePolylineLengthMeters(polyline) {
-  if (!Array.isArray(polyline) || polyline.length < 2) return 0;
-  let total = 0;
-  for (let i = 0; i < polyline.length - 1; i += 1) {
-    total += haversineMeters(
-      polyline[i][0],
-      polyline[i][1],
-      polyline[i + 1][0],
-      polyline[i + 1][1]
-    );
-  }
-  return total;
-}
-
-export function sliceRemainingPolyline(position, polyline, minIdx = 0) {
-  if (!position || !Array.isArray(polyline) || polyline.length < 2) {
-    return { remainingPolyline: polyline || [], nextIdx: 0 };
-  }
-
-  const startSearch = Math.max(0, Math.min(minIdx, polyline.length - 1));
-  let bestIdx = startSearch;
+  let bestIdx = 0;
   let minDist = Infinity;
-
-  for (let i = startSearch; i < polyline.length; i += 1) {
-    const [pLat, pLng] = polyline[i];
-    const d = haversineMeters(position.lat, position.lng, pLat, pLng);
+  for (let i = 0; i < steps.length; i += 1) {
+    const [lat, lng] = steps[i].location;
+    const d = haversineMeters(position.lat, position.lng, lat, lng);
     if (d < minDist) {
       minDist = d;
       bestIdx = i;
     }
   }
-
-  // Si está muy lejos de la ruta (> 150 m), mantener polilínea mientras recalcula
-  if (minDist > 150) {
-    return { remainingPolyline: polyline, nextIdx: startSearch };
+  // Si ya pasó muy cerca del punto actual (< 35m), apunta al siguiente paso
+  if (minDist < 35 && bestIdx + 1 < steps.length) {
+    return bestIdx + 1;
   }
-
-  const nextVertexIdx = Math.min(bestIdx + 1, polyline.length - 1);
-  return {
-    remainingPolyline: [[position.lat, position.lng], ...polyline.slice(nextVertexIdx)],
-    nextIdx: bestIdx,
-  };
+  return bestIdx;
 }
 
 export function findNearestRadar(position, radars) {
@@ -744,7 +192,7 @@ export function isRadarOnVehiclePath(position, radar, maxDistanceMeters = 300) {
     return true;
   }
 
-  // Verificar que el radar esté por delante del vehículo (no detrás ni en vía paralela)
+  // Verificar que el radar esté por delante del vehículo (no detrás ni en vía perpendicular)
   if (dist > 35) {
     const toRadar = bearingDegrees(
       position.lat,
@@ -752,15 +200,18 @@ export function isRadarOnVehiclePath(position, radar, maxDistanceMeters = 300) {
       Number(radar.latitude),
       Number(radar.longitude)
     );
-    if (angleDifferenceDeg(position.heading, toRadar) > 45) {
+    if (angleDifferenceDeg(position.heading, toRadar) > 60) {
       return false;
     }
   }
 
-  // Si el radar tiene sentido específico (direction_deg), solo avisar en ese sentido
+  // Si el radar tiene dirección registrada, aceptar tanto sentido de ida como de regreso (+180°)
   if (radar.direction_deg !== null && radar.direction_deg !== undefined) {
     const dir = Number(radar.direction_deg);
-    if (angleDifferenceDeg(position.heading, dir) > 55) {
+    const reverseDir = (dir + 180) % 360;
+    const alignedForward = angleDifferenceDeg(position.heading, dir) <= 60;
+    const alignedReturn = angleDifferenceDeg(position.heading, reverseDir) <= 60;
+    if (!alignedForward && !alignedReturn) {
       return false;
     }
   }
@@ -770,69 +221,24 @@ export function isRadarOnVehiclePath(position, radar, maxDistanceMeters = 300) {
 
 /**
  * Encuentra el radar más cercano dentro de maxDistanceMeters que esté en la vía
- * y por delante del vehículo.
- * Si routePolyline está definido, exige que la ruta pase a <= 22 m del radar
- * para evitar avisos del carril contrario.
+ * y por delante del vehículo (tanto de ida como de regreso).
  */
-export function findUpcomingRadarOnPath(
-  position,
-  radars,
-  maxDistanceMeters = 300,
-  routePolyline = null
-) {
+export function findUpcomingRadarOnPath(position, radars, maxDistanceMeters = 300) {
   if (!position || !radars?.length) return null;
 
-  const hasRoute = Array.isArray(routePolyline) && routePolyline.length >= 2;
   let best = null;
   let minDistance = Infinity;
 
   for (const radar of radars) {
-    const lat = Number(radar.latitude);
-    const lng = Number(radar.longitude);
-    const dist = haversineMeters(position.lat, position.lng, lat, lng);
+    const dist = haversineMeters(
+      position.lat,
+      position.lng,
+      Number(radar.latitude),
+      Number(radar.longitude)
+    );
     if (dist > maxDistanceMeters || dist >= minDistance) continue;
-
-    if (hasRoute && distanceToPolylineMeters({ lat, lng }, routePolyline) > 22) {
-      continue;
-    }
 
     const candidate = { ...radar, distanceMeters: Math.round(dist) };
-    if (isRadarOnVehiclePath(position, candidate, maxDistanceMeters)) {
-      minDistance = dist;
-      best = candidate;
-    }
-  }
-
-  return best;
-}
-
-/**
- * Encuentra el incidente de tráfico o vía cerrada más cercano dentro de
- * maxDistanceMeters por el cual pasa la ruta marcada hacia el destino.
- */
-export function findUpcomingTrafficOnPath(
-  position,
-  incidents,
-  maxDistanceMeters = 300,
-  routePolyline = null
-) {
-  if (!position || !incidents?.length) return null;
-  if (!Array.isArray(routePolyline) || routePolyline.length < 2) return null;
-
-  let best = null;
-  let minDistance = Infinity;
-
-  for (const inc of incidents) {
-    const lat = Number(inc.latitude);
-    const lng = Number(inc.longitude);
-    const dist = haversineMeters(position.lat, position.lng, lat, lng);
-    if (dist > maxDistanceMeters || dist >= minDistance) continue;
-
-    if (distanceToPolylineMeters({ lat, lng }, routePolyline) > 55) {
-      continue;
-    }
-
-    const candidate = { ...inc, distanceMeters: Math.round(dist) };
     if (isRadarOnVehiclePath(position, candidate, maxDistanceMeters)) {
       minDistance = dist;
       best = candidate;
@@ -892,25 +298,25 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
     if (/\bcosta verde\b/.test(name)) {
       return 60;
     }
+    if (/\b(jr\.?|jiron|calle|pasaje|psje)\b/.test(name)) {
+      return 30;
+    }
     if (/\b(av\.?|avenida|prolongacion)\b/.test(name)) {
       return 50;
-    }
-    if (/\b(jr\.?|jiron|calle|ca\.?|pasaje|psje|mz\.?|urb\.?)\b/.test(name)) {
-      return 30;
     }
   }
 
   const hw = String(highway || '').replace(/_link$/, '');
   if (hw === 'motorway') return 100;
   if (hw === 'trunk') return 90;
-  if (hw === 'primary') return 50;
+  if (hw === 'primary') return 60;
   if (hw === 'secondary') return 50;
   if (hw === 'tertiary') return 40;
   if (hw === 'residential' || hw === 'living_street' || hw === 'unclassified') {
     return 30;
   }
 
-  return 30;
+  return 60;
 }
 
 /**
@@ -918,55 +324,33 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
  * de la vía más relevante alrededor de las coordenadas actuales.
  */
 export async function fetchRoadSpeedLimit(lat, lng, signal) {
-  const query = `[out:json][timeout:6];way(around:45,${lat},${lng})["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"];out tags;`;
+  const query = `[out:json][timeout:6];way(around:45,${lat},${lng})["highway"];out tags;`;
   const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`;
 
-  try {
-    const res = await fetch(url, { signal });
-    if (res.ok) {
-      const data = await res.json();
-      const ways = (data.elements || []).filter((el) => el.tags?.highway);
-      if (ways.length) {
-        // Priorizar vías principales (motorway/trunk/primary) y aquellas con maxspeed explícito
-        ways.sort((a, b) => {
-          const hwA = a.tags.highway.replace(/_link$/, '');
-          const hwB = b.tags.highway.replace(/_link$/, '');
-          const prioDiff = (HIGHWAY_PRIORITY[hwB] ?? 0) - (HIGHWAY_PRIORITY[hwA] ?? 0);
-          if (prioDiff !== 0) return prioDiff;
-          return (b.tags.maxspeed ? 1 : 0) - (a.tags.maxspeed ? 1 : 0);
-        });
+  const res = await fetch(url, { signal });
+  if (!res.ok) return null;
 
-        const best = ways[0].tags;
-        return {
-          speedLimit: inferSpeedLimitFromRoad({
-            roadName: best.name || best.ref,
-            highway: best.highway,
-            maxspeed: best.maxspeed,
-          }),
-          roadName: best.name || best.ref || '',
-          source: best.maxspeed ? 'osm_maxspeed' : 'osm_highway',
-        };
-      }
-    }
-  } catch {
-    // Continuar con respaldo Nominatim si Overpass falla o limita
-  }
+  const data = await res.json();
+  const ways = (data.elements || []).filter((el) => el.tags?.highway);
+  if (!ways.length) return null;
 
-  // Respaldo con Nominatim reverse para identificar el nombre de la vía (ej. Av. Universitaria -> 50)
-  const revUrl = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=jsonv2&zoom=17`;
-  const revRes = await fetch(revUrl, {
-    signal,
-    headers: { Accept: 'application/json' },
+  // Priorizar vías principales (motorway/trunk/primary) y aquellas con maxspeed explícito
+  ways.sort((a, b) => {
+    const hwA = a.tags.highway.replace(/_link$/, '');
+    const hwB = b.tags.highway.replace(/_link$/, '');
+    const prioDiff = (HIGHWAY_PRIORITY[hwB] ?? 0) - (HIGHWAY_PRIORITY[hwA] ?? 0);
+    if (prioDiff !== 0) return prioDiff;
+    return (b.tags.maxspeed ? 1 : 0) - (a.tags.maxspeed ? 1 : 0);
   });
-  if (!revRes.ok) return null;
 
-  const revData = await revRes.json();
-  const roadName = revData?.address?.road || revData?.name || '';
-  if (!roadName) return null;
-
+  const best = ways[0].tags;
   return {
-    speedLimit: inferSpeedLimitFromRoad({ roadName }),
-    roadName,
-    source: 'nominatim_road',
+    speedLimit: inferSpeedLimitFromRoad({
+      roadName: best.name || best.ref,
+      highway: best.highway,
+      maxspeed: best.maxspeed,
+    }),
+    roadName: best.name || best.ref || '',
+    source: best.maxspeed ? 'osm_maxspeed' : 'osm_highway',
   };
 }

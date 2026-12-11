@@ -170,6 +170,7 @@ export default function ReportModal({ coords, onClose, onSubmitRadar, onSubmitTr
                     <option value="police_control">Control policial</option>
                     <option value="school_zone">Zona escolar</option>
                     <option value="hazard">Peligro / Curva / Neblina</option>
+                    <option value="toll_booth">💰 Peaje</option>
                   </select>
                 </label>
 
