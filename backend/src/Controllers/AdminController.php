@@ -7,6 +7,7 @@ namespace RadarPeru\Controllers;
 use PDO;
 use RadarPeru\Config\Env;
 use RadarPeru\Helpers\Http;
+use RadarPeru\Services\VoiceReportReview;
 
 /**
  * Panel Admin y telemetría de dispositivos activos (celulares, tablets, PC),
@@ -534,11 +535,99 @@ final class AdminController
             }
         }
 
+        // Si el navegador no generó transcripción pero existe OPENAI_API_KEY, transcribir el audio al instante
+        if ($transcript === null) {
+            $openAiKey = trim((string) Env::get('OPENAI_API_KEY', ''));
+            if ($openAiKey !== '') {
+                $aiTranscript = VoiceReportReview::transcribeAudioWithOpenAI($audioPath, $openAiKey);
+                if ($aiTranscript !== '') {
+                    $transcript = $aiTranscript;
+                }
+            }
+        }
+
+        // Clasificar y publicar automáticamente si menciona un tipo de radar o incidente de tráfico
+        $auto = $transcript !== null ? VoiceReportReview::analyzeForAutoPublish($transcript) : null;
+        $autoPublished = false;
+
+        if ($auto !== null) {
+            try {
+                $this->db->beginTransaction();
+
+                if ($auto['target'] === 'traffic') {
+                    $category = $auto['type'];
+                    $severity = in_array($category, ['road_closed', 'accident', 'detour'], true) ? 'high' : 'moderate';
+                    $durationSql = in_array($category, ['road_closed', 'construction', 'detour'], true)
+                        ? 'DATE_ADD(NOW(), INTERVAL 30 DAY)'
+                        : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)';
+                    $ins = $this->db->prepare(
+                        "INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at)
+                         VALUES ('community', :cat, :sev, :lat, :lng, NULL, 300, :desc, {$durationSql})"
+                    );
+                    $ins->execute([
+                        ':cat' => $category,
+                        ':sev' => $severity,
+                        ':lat' => (float) $lat,
+                        ':lng' => (float) $lng,
+                        ':desc' => mb_substr($auto['description'], 0, 255),
+                    ]);
+                } else {
+                    $finalSpeed = $auto['speed_limit_kmh'] ?? $suggestedSpeed;
+                    $ins = $this->db->prepare(
+                        "INSERT INTO radars (title, type, latitude, longitude, speed_limit_kmh, direction_deg, department, description, status, verification_status, confirmations, last_seen_at)
+                         VALUES (:title, :type, :lat, :lng, :speed_limit, :dir, 'Lima', :desc, 'active', 'pending', 1, NOW())"
+                    );
+                    $ins->execute([
+                        ':title' => mb_substr($auto['label'], 0, 140),
+                        ':type' => $auto['type'],
+                        ':lat' => (float) $lat,
+                        ':lng' => (float) $lng,
+                        ':speed_limit' => $finalSpeed,
+                        ':dir' => $heading,
+                        ':desc' => $auto['description'],
+                    ]);
+                }
+
+                $upd = $this->db->prepare(
+                    'UPDATE voice_reports
+                     SET status = "approved", transcript = :transcript, suggested_type = :type, suggested_speed_limit = :speed
+                     WHERE id = :id'
+                );
+                $upd->execute([
+                    ':transcript' => $transcript,
+                    ':type' => $auto['type'],
+                    ':speed' => $auto['speed_limit_kmh'] ?? $suggestedSpeed,
+                    ':id' => $id,
+                ]);
+                $this->db->commit();
+                $autoPublished = true;
+            } catch (\Throwable $e) {
+                if ($this->db->inTransaction()) {
+                    $this->db->rollBack();
+                }
+            }
+        } elseif ($transcript !== null) {
+            try {
+                $upd = $this->db->prepare('UPDATE voice_reports SET transcript = :transcript WHERE id = :id');
+                $upd->execute([':transcript' => $transcript, ':id' => $id]);
+            } catch (\Throwable $e) {
+                // ignorar
+            }
+        }
+
         Http::json([
             'ok' => true,
             'id' => $id,
             'audio_url' => $audioUrl,
-            'message' => 'Reporte de voz enviado al Panel Admin para revisión.',
+            'auto_published' => $autoPublished,
+            'published_target' => $autoPublished ? $auto['target'] : null,
+            'published_type' => $autoPublished ? $auto['type'] : null,
+            'published_label' => $autoPublished ? $auto['label'] : null,
+            'published_description' => $autoPublished ? $auto['description'] : null,
+            'transcript' => $transcript,
+            'message' => $autoPublished
+                ? "Publicado automáticamente: {$auto['label']}"
+                : 'Reporte de voz enviado al Panel Admin para revisión.',
         ], 201);
     }
 
@@ -569,7 +658,7 @@ final class AdminController
             ? (int) $body['speed_limit_kmh']
             : ($vr['suggested_speed_limit'] !== null ? (int) $vr['suggested_speed_limit'] : null);
 
-        $radarTypes = ['speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard'];
+        $radarTypes = ['speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard', 'toll_booth'];
         $trafficCats = ['congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather'];
 
         if ($target === 'traffic' || in_array($type, $trafficCats, true)) {

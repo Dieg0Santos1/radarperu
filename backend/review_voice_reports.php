@@ -39,7 +39,8 @@ function transcribe(string $path, string $key): string
     if ($bytes === false || $bytes === '' || strlen($bytes) > 6 * 1024 * 1024) return '';
     $boundary = bin2hex(random_bytes(24));
     $filename = basename($path);
-    $body = "--{$boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-transcribe\r\n";
+    $body = "--{$boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n";
+    $body .= "--{$boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nes\r\n";
     $body .= "--{$boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{$filename}\"\r\n";
     $body .= "Content-Type: application/octet-stream\r\n\r\n{$bytes}\r\n--{$boundary}--\r\n";
     $result = requestJson('https://api.openai.com/v1/audio/transcriptions', [

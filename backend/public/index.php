@@ -9,6 +9,7 @@ require_once __DIR__ . '/../src/Services/Traffic/TrafficProviderInterface.php';
 require_once __DIR__ . '/../src/Services/Traffic/CommunityTrafficProvider.php';
 require_once __DIR__ . '/../src/Services/Traffic/TomTomTrafficProvider.php';
 require_once __DIR__ . '/../src/Services/Traffic/TrafficServiceFactory.php';
+require_once __DIR__ . '/../src/Services/VoiceReportReview.php';
 require_once __DIR__ . '/../src/Controllers/RadarController.php';
 require_once __DIR__ . '/../src/Controllers/TrafficController.php';
 require_once __DIR__ . '/../src/Controllers/RouteController.php';
