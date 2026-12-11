@@ -6,6 +6,43 @@
 const PLACES_KEY = 'radar_peru_saved_places_v1';
 const TIMELINE_KEY = 'radar_peru_visit_timeline_v1';
 const GMAIL_KEY = 'radar_peru_gmail_account_v1';
+const RECENT_KEY = 'radar_peru_recent_places_v1';
+
+export function loadRecentPlaces() {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((p) => p && p.label && Number.isFinite(p.lat) && Number.isFinite(p.lng))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addRecentPlace(place) {
+  if (!place || !place.label || !Number.isFinite(place.lat) || !Number.isFinite(place.lng)) {
+    return loadRecentPlaces();
+  }
+  const entry = {
+    id: `recent-${place.lat.toFixed(5)}-${place.lng.toFixed(5)}`,
+    label: place.label,
+    lat: place.lat,
+    lng: place.lng,
+    note: 'Reciente',
+  };
+  const next = [
+    entry,
+    ...loadRecentPlaces().filter((p) => p.id !== entry.id),
+  ].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // ignorar si el almacenamiento está bloqueado
+  }
+  return next;
+}
 
 const DEFAULT_PLACES = [
   {
